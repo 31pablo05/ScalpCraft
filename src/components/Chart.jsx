@@ -1,0 +1,382 @@
+import { useEffect, useRef, useState } from 'react'
+import { createChart, CandlestickSeries, LineSeries } from 'lightweight-charts'
+
+export default function Chart({ interval = '5', height = 420 }) {
+  const chartContainerRef = useRef(null)
+  const chartRef = useRef(null)
+  const candleSeriesRef = useRef(null)
+  const ema12SeriesRef = useRef(null)
+  const ema21SeriesRef = useRef(null)
+  const ema200SeriesRef = useRef(null)
+  const resizeObserverRef = useRef(null)
+
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(null)
+  const [currentPrice, setCurrentPrice] = useState(null)
+  const [previousPrice, setPreviousPrice] = useState(null)
+  const [connected, setConnected] = useState(false)
+  const [emaValues, setEmaValues] = useState({ ema12: null, ema21: null, ema200: null })
+
+  // Calcular EMA exponencial
+  const calculateEMA = (candles, period) => {
+    if (!candles || candles.length < period) return []
+    
+    const k = 2 / (period + 1)
+    const emaData = []
+    
+    // Primera EMA es la SMA de los primeros 'period' valores
+    let sum = 0
+    for (let i = 0; i < period; i++) {
+      sum += candles[i].close
+    }
+    let ema = sum / period
+    emaData.push({ time: candles[period - 1].time, value: ema })
+    
+    // Calcular EMA para el resto
+    for (let i = period; i < candles.length; i++) {
+      ema = candles[i].close * k + ema * (1 - k)
+      emaData.push({ time: candles[i].time, value: ema })
+    }
+    
+    return emaData
+  }
+
+  // Calcular SMA simple (para EMA 200)
+  const calculateSMA = (candles, period) => {
+    if (!candles || candles.length < period) return []
+    
+    const smaData = []
+    
+    for (let i = period - 1; i < candles.length; i++) {
+      let sum = 0
+      for (let j = 0; j < period; j++) {
+        sum += candles[i - j].close
+      }
+      const sma = sum / period
+      smaData.push({ time: candles[i].time, value: sma })
+    }
+    
+    return smaData
+  }
+
+  // Cargar datos históricos
+  const loadHistoricalData = async () => {
+    setLoading(true)
+    setError(null)
+
+    try {
+      const klines = await window.electronAPI.getKlines(interval)
+      
+      if (!klines || klines.length === 0 || klines.error) {
+        throw new Error('No hay datos disponibles')
+      }
+
+      // Preparar datos para el gráfico
+      const candleData = klines.map(k => ({
+        time: k.time,
+        open: k.open,
+        high: k.high,
+        low: k.low,
+        close: k.close
+      }))
+
+      // Calcular EMAs
+      const ema12Data = calculateEMA(klines, 12)
+      const ema21Data = calculateEMA(klines, 21)
+      const ema200Data = calculateSMA(klines, 200)
+
+      // Limpiar datos: eliminar duplicados (última ocurrencia) y ordenar
+      const cleanData = (data) => {
+        const uniqueMap = new Map()
+        data.forEach(item => uniqueMap.set(item.time, item))
+        return Array.from(uniqueMap.values()).sort((a, b) => a.time - b.time)
+      }
+
+      // Actualizar series
+      if (candleSeriesRef.current) {
+        const cleanedCandleData = cleanData(candleData)
+        candleSeriesRef.current.setData(cleanedCandleData)
+      }
+      if (ema12SeriesRef.current && ema12Data.length > 0) {
+        const cleanedEma12Data = cleanData(ema12Data)
+        ema12SeriesRef.current.setData(cleanedEma12Data)
+      }
+      if (ema21SeriesRef.current && ema21Data.length > 0) {
+        const cleanedEma21Data = cleanData(ema21Data)
+        ema21SeriesRef.current.setData(cleanedEma21Data)
+      }
+      if (ema200SeriesRef.current && ema200Data.length > 0) {
+        const cleanedEma200Data = cleanData(ema200Data)
+        ema200SeriesRef.current.setData(cleanedEma200Data)
+      }
+
+      // Ajustar vista
+      if (chartRef.current) {
+        chartRef.current.timeScale().fitContent()
+      }
+
+      // Actualizar precio y EMAs actuales
+      const lastCandle = klines[klines.length - 1]
+      const prevCandle = klines[klines.length - 2]
+      
+      setCurrentPrice(lastCandle.close)
+      setPreviousPrice(prevCandle?.close || lastCandle.close)
+      
+      setEmaValues({
+        ema12: ema12Data.length > 0 ? ema12Data[ema12Data.length - 1].value : null,
+        ema21: ema21Data.length > 0 ? ema21Data[ema21Data.length - 1].value : null,
+        ema200: ema200Data.length > 0 ? ema200Data[ema200Data.length - 1].value : null
+      })
+
+      // Verificar estado de conexión
+      const status = await window.electronAPI.getMarketStatus()
+      setConnected(status.connected)
+
+      setLoading(false)
+    } catch (err) {
+      console.error('[Chart] Error cargando datos:', err)
+      setError(err.message || 'Error al cargar datos')
+      setLoading(false)
+    }
+  }
+
+  // Inicializar chart
+  useEffect(() => {
+    if (!chartContainerRef.current) return
+
+    // Crear chart
+    const chart = createChart(chartContainerRef.current, {
+      layout: {
+        background: { color: '#0f172a' },
+        textColor: '#94a3b8',
+      },
+      grid: {
+        vertLines: { color: '#1e293b' },
+        horzLines: { color: '#1e293b' },
+      },
+      crosshair: {
+        mode: 1,
+      },
+      rightPriceScale: {
+        borderColor: '#334155',
+      },
+      timeScale: {
+        borderColor: '#334155',
+        timeVisible: true,
+        secondsVisible: false,
+      },
+      width: chartContainerRef.current.clientWidth,
+      height: height,
+    })
+
+    chartRef.current = chart
+
+    // Crear serie de velas
+    const candleSeries = chart.addSeries(CandlestickSeries, {
+      upColor: '#10b981',
+      borderUpColor: '#10b981',
+      wickUpColor: '#10b981',
+      downColor: '#ef4444',
+      borderDownColor: '#ef4444',
+      wickDownColor: '#ef4444',
+    })
+    candleSeriesRef.current = candleSeries
+
+    // Crear series de EMAs
+    const ema12Series = chart.addSeries(LineSeries, {
+      color: '#60a5fa',
+      lineWidth: 1,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    })
+    ema12SeriesRef.current = ema12Series
+
+    const ema21Series = chart.addSeries(LineSeries, {
+      color: '#f59e0b',
+      lineWidth: 1,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    })
+    ema21SeriesRef.current = ema21Series
+
+    const ema200Series = chart.addSeries(LineSeries, {
+      color: '#ef4444',
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    })
+    ema200SeriesRef.current = ema200Series
+
+    // Configurar ResizeObserver
+    resizeObserverRef.current = new ResizeObserver(entries => {
+      if (entries.length === 0 || !chartRef.current) return
+      const { width, height: containerHeight } = entries[0].contentRect
+      chartRef.current.applyOptions({ 
+        width: width,
+        height: containerHeight 
+      })
+    })
+
+    resizeObserverRef.current.observe(chartContainerRef.current)
+
+    // Cargar datos históricos
+    loadHistoricalData()
+
+    // Registrar listener de actualizaciones en vivo
+    window.electronAPI.onMarketUpdate((event, data) => {
+      if (!data) return
+
+      const { candle, indicators, connected: isConnected } = data
+
+      // Actualizar estado de conexión
+      setConnected(isConnected !== undefined ? isConnected : true)
+
+      // Actualizar vela
+      if (candle && candleSeriesRef.current) {
+        const candlePoint = {
+          time: candle.time,
+          open: candle.open,
+          high: candle.high,
+          low: candle.low,
+          close: candle.close
+        }
+        candleSeriesRef.current.update(candlePoint)
+
+        // Actualizar precio
+        setPreviousPrice(currentPrice)
+        setCurrentPrice(candle.close)
+      }
+
+      // Actualizar EMAs desde los indicadores calculados en el backend
+      if (indicators) {
+        if (indicators.ema12 && ema12SeriesRef.current) {
+          ema12SeriesRef.current.update({
+            time: candle.time,
+            value: indicators.ema12
+          })
+        }
+        if (indicators.ema21 && ema21SeriesRef.current) {
+          ema21SeriesRef.current.update({
+            time: candle.time,
+            value: indicators.ema21
+          })
+        }
+        if (indicators.ema200 && ema200SeriesRef.current) {
+          ema200SeriesRef.current.update({
+            time: candle.time,
+            value: indicators.ema200
+          })
+        }
+
+        // Actualizar valores de EMA mostrados
+        setEmaValues({
+          ema12: indicators.ema12,
+          ema21: indicators.ema21,
+          ema200: indicators.ema200
+        })
+      }
+    })
+
+    // Cleanup
+    return () => {
+      window.electronAPI.removeMarketUpdateListener()
+      if (resizeObserverRef.current) {
+        resizeObserverRef.current.disconnect()
+      }
+      if (chartRef.current) {
+        chartRef.current.remove()
+      }
+    }
+  }, [interval, height])
+
+  // Formatear precio
+  const formatPrice = (price) => {
+    if (price === null || price === undefined) return '—'
+    return price.toLocaleString('en-US', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2
+    })
+  }
+
+  // Determinar color del precio
+  const priceColor = currentPrice && previousPrice
+    ? currentPrice > previousPrice 
+      ? 'text-emerald-400' 
+      : currentPrice < previousPrice 
+        ? 'text-red-400' 
+        : 'text-slate-300'
+    : 'text-slate-300'
+
+  // Formatear interval para mostrar
+  const intervalDisplay = interval === '5' ? '5m' : interval === '30' ? '30m' : interval
+
+  return (
+    <div className="flex flex-col bg-slate-900 rounded-lg overflow-hidden border border-slate-800">
+      {/* Barra superior de info */}
+      <div className="flex items-center justify-between px-4 py-2 bg-slate-900 border-b border-slate-800">
+        <div className="flex items-center gap-3 text-sm">
+          <span className="font-semibold text-white">BTC/USDT PERP</span>
+          <span className="text-slate-500">·</span>
+          <span className="text-emerald-400 font-medium">{intervalDisplay}</span>
+          <span className="text-slate-600">|</span>
+          <span className={`text-2xl font-mono font-bold ${priceColor}`}>
+            {formatPrice(currentPrice)}
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          <div className={`w-2 h-2 rounded-full ${connected ? 'bg-emerald-500 animate-pulse' : 'bg-red-500'}`}></div>
+          <span className="text-xs text-slate-400">
+            {connected ? 'En vivo' : 'Sin datos'}
+          </span>
+        </div>
+      </div>
+
+      {/* Área del gráfico */}
+      <div className="relative" style={{ height: `${height}px` }}>
+        {loading && (
+          <div className="absolute inset-0 flex items-center justify-center bg-slate-950/80 z-10">
+            <div className="text-center">
+              <div className="w-12 h-12 border-4 border-slate-700 border-t-emerald-500 rounded-full animate-spin mx-auto mb-3"></div>
+              <p className="text-slate-400">Conectando con Bybit...</p>
+            </div>
+          </div>
+        )}
+
+        {error && (
+          <div className="absolute inset-0 flex items-center justify-center bg-slate-950/80 z-10">
+            <div className="text-center bg-red-900/20 border border-red-800 rounded-lg p-6 max-w-md">
+              <p className="text-red-400 mb-4">{error}</p>
+              <p className="text-slate-400 text-sm mb-4">Sin datos de mercado. Verificá tu conexión.</p>
+              <button
+                onClick={loadHistoricalData}
+                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg transition-colors"
+              >
+                Reintentar
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div ref={chartContainerRef} className="w-full h-full" />
+      </div>
+
+      {/* Barra inferior con valores de EMA */}
+      <div className="flex items-center gap-4 px-4 py-2 bg-slate-900/50 text-xs font-mono border-t border-slate-800">
+        <div className="flex items-center gap-2">
+          <span className="text-slate-500">EMA 12:</span>
+          <span className="text-blue-400">{formatPrice(emaValues.ema12)}</span>
+        </div>
+        <span className="text-slate-700">|</span>
+        <div className="flex items-center gap-2">
+          <span className="text-slate-500">EMA 21:</span>
+          <span className="text-amber-400">{formatPrice(emaValues.ema21)}</span>
+        </div>
+        <span className="text-slate-700">|</span>
+        <div className="flex items-center gap-2">
+          <span className="text-slate-500">EMA 200:</span>
+          <span className="text-red-400">{formatPrice(emaValues.ema200)}</span>
+        </div>
+      </div>
+    </div>
+  )
+}

@@ -3,8 +3,16 @@ const path = require('path')
 require('dotenv').config()
 
 const { initDB } = require('./services/db')
+const { initBybit, getKlines, onNewCandle, stopBybit, isConnected } = require('./services/bybit')
+const { calculateIndicators } = require('./services/indicators')
+const { evaluateSemaphore, setSRFilter, getSRFilter } = require('./services/semaphore')
+const { saveTrade, updateTrade, getTrades, getStats, getOpenTrade, getPesos, updatePeso } = require('./services/trades')
+const { analyzeTrade, analyzeStats } = require('./services/claude')
 
 const isDev = !app.isPackaged
+let mainWindow = null
+let autoAnalysisEnabled = false
+let lastAutoAnalysisTime = 0
 
 // Capturar errores no manejados
 process.on('uncaughtException', (error) => {
@@ -17,7 +25,7 @@ process.on('unhandledRejection', (reason, promise) => {
 
 function createWindow() {
   console.log('[main] Creando ventana...')
-  const win = new BrowserWindow({
+  mainWindow = new BrowserWindow({
     width: 1400,
     height: 900,
     minWidth: 1100,
@@ -31,32 +39,225 @@ function createWindow() {
     backgroundColor: '#0f172a',
   })
 
-  win.on('closed', () => {
+  mainWindow.on('closed', () => {
     console.log('[main] Ventana cerrada')
   })
 
-  win.webContents.on('did-fail-load', (event, errorCode, errorDescription) => {
+  mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription) => {
     console.error('[main] Error al cargar:', errorCode, errorDescription)
   })
 
-  win.webContents.on('did-finish-load', () => {
+  mainWindow.webContents.on('did-finish-load', () => {
     console.log('[main] Contenido cargado exitosamente')
   })
 
   if (isDev) {
     console.log('[main] Cargando URL de desarrollo: http://localhost:5173')
-    win.loadURL('http://localhost:5173')
-    win.webContents.openDevTools({ mode: 'detach' })
+    mainWindow.loadURL('http://localhost:5173')
+    mainWindow.webContents.openDevTools({ mode: 'detach' })
   } else {
-    win.loadFile(path.join(__dirname, '../dist/index.html'))
+    mainWindow.loadFile(path.join(__dirname, '../dist/index.html'))
   }
   
-  return win
+  return mainWindow
 }
 
 ipcMain.handle('ping', () => 'pong')
 
-app.whenReady().then(() => {
+ipcMain.handle('get-klines', async (event, interval) => {
+  try {
+    return getKlines(interval)
+  } catch (err) {
+    console.error('[main] Error obteniendo klines:', err.message)
+    return { error: err.message }
+  }
+})
+
+ipcMain.handle('get-indicators', async () => {
+  try {
+    const klines5m = getKlines('5')
+    return calculateIndicators(klines5m)
+  } catch (err) {
+    console.error('[main] Error calculando indicadores:', err.message)
+    return null
+  }
+})
+
+ipcMain.handle('get-market-status', async () => {
+  try {
+    const klines5m = getKlines('5')
+    const indicators = calculateIndicators(klines5m)
+    const last5 = klines5m.slice(-5) // últimas 5 velas
+    
+    return {
+      connected: isConnected(),
+      klines5m: last5,
+      indicators: indicators,
+      klines5mCount: klines5m.length,
+      timestamp: Date.now()
+    }
+  } catch (err) {
+    console.error('[main] Error obteniendo estado del mercado:', err.message)
+    return {
+      connected: false,
+      klines5m: [],
+      indicators: null,
+      klines5mCount: 0,
+      timestamp: Date.now()
+    }
+  }
+})
+
+ipcMain.handle('get-semaphore', async () => {
+  try {
+    const klines5m = getKlines('5')
+    const indicators = calculateIndicators(klines5m)
+    const semaphore = evaluateSemaphore(indicators)
+    return semaphore
+  } catch (err) {
+    console.error('[main] Error evaluando semáforo:', err.message)
+    return { error: err.message }
+  }
+})
+
+ipcMain.handle('set-sr-filter', async (event, estado) => {
+  try {
+    const result = setSRFilter(estado)
+    if (result) {
+      return { ok: true, estado }
+    } else {
+      return { ok: false, error: 'Estado inválido' }
+    }
+  } catch (err) {
+    console.error('[main] Error seteando filtro S/R:', err.message)
+    return { ok: false, error: err.message }
+  }
+})
+
+ipcMain.handle('get-sr-filter', async () => {
+  try {
+    return { estado: getSRFilter() }
+  } catch (err) {
+    console.error('[main] Error obteniendo filtro S/R:', err.message)
+    return { estado: 'gris' }
+  }
+})
+
+ipcMain.handle('save-trade', async (event, tradeData) => {
+  try {
+    const id = saveTrade(tradeData)
+    return { ok: true, id }
+  } catch (err) {
+    console.error('[main] Error guardando trade:', err.message)
+    return { error: err.message }
+  }
+})
+
+ipcMain.handle('update-trade', async (event, { id, fields }) => {
+  try {
+    const result = updateTrade(id, fields)
+    return result
+  } catch (err) {
+    console.error('[main] Error actualizando trade:', err.message)
+    return { error: err.message }
+  }
+})
+
+ipcMain.handle('get-trades', async (event, filtros) => {
+  try {
+    return getTrades(filtros)
+  } catch (err) {
+    console.error('[main] Error obteniendo trades:', err.message)
+    return { error: err.message }
+  }
+})
+
+ipcMain.handle('get-stats', async (event, modo) => {
+  try {
+    return getStats(modo)
+  } catch (err) {
+    console.error('[main] Error obteniendo estadísticas:', err.message)
+    return { error: err.message }
+  }
+})
+
+ipcMain.handle('get-open-trade', async () => {
+  try {
+    return getOpenTrade()
+  } catch (err) {
+    console.error('[main] Error obteniendo trade abierto:', err.message)
+    return null
+  }
+})
+
+ipcMain.handle('get-pesos', async () => {
+  try {
+    return getPesos()
+  } catch (err) {
+    console.error('[main] Error obteniendo pesos:', err.message)
+    return { error: err.message }
+  }
+})
+
+ipcMain.handle('update-peso', async (event, { filtro, peso }) => {
+  try {
+    updatePeso(filtro, peso)
+    return { ok: true }
+  } catch (err) {
+    console.error('[main] Error actualizando peso:', err.message)
+    return { error: err.message }
+  }
+})
+
+ipcMain.handle('analyze-trade', async (event, args) => {
+  console.log('[main] Análisis de Claude solicitado')
+  try {
+    const klines5m = getKlines('5')
+    const indicators = calculateIndicators(klines5m)
+    const semaphore = evaluateSemaphore(indicators)
+    const data = {
+      indicators,
+      semaphore,
+      klines: klines5m.slice(-10),
+      screenshotBase64: args.screenshotBase64 || null,
+      modoOperacion: 'demo',
+      preguntaUsuario: args.preguntaUsuario || '',
+    }
+    
+    const resultado = await analyzeTrade(data)
+    return resultado
+  } catch (err) {
+    console.error('[main] Error en análisis de trade:', err.message)
+    return { ok: false, error: err.message }
+  }
+})
+
+ipcMain.handle('analyze-stats', async (event, args) => {
+  console.log('[main] Análisis de estadísticas solicitado')
+  try {
+    const stats = getStats('demo')
+    const trades = getTrades({ limit: 30, modo: 'demo' })
+    const data = {
+      stats,
+      trades,
+      pregunta: args.pregunta || ''
+    }
+    
+    const resultado = await analyzeStats(data)
+    return resultado
+  } catch (err) {
+    console.error('[main] Error en análisis de estadísticas:', err.message)
+    return { ok: false, error: err.message }
+  }
+})
+
+ipcMain.handle('set-auto-analysis', async (event, enabled) => {
+  autoAnalysisEnabled = enabled
+  console.log(`[main] Análisis automático ${enabled ? 'activado' : 'desactivado'}`)
+  return { ok: true }
+})
+
+app.whenReady().then(async () => {
   console.log('[main] App lista, inicializando...')
   
   try {
@@ -69,6 +270,57 @@ app.whenReady().then(() => {
     // No salir, continuar sin DB si es necesario
   }
 
+  try {
+    await initBybit()
+    console.log('[main] Bybit inicializado')
+  } catch (err) {
+    console.error('[main] Error iniciando Bybit:', err.message)
+    // No salir — la app puede correr sin datos de mercado temporalmente
+  }
+
+  onNewCandle(async (candle) => {
+    const klines5m = getKlines('5')
+    const indicators = calculateIndicators(klines5m)
+    const semaphore = evaluateSemaphore(indicators)
+    
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('market-update', {
+        candle,
+        indicators,
+        semaphore,
+        connected: isConnected(),
+      })
+      
+      // Análisis automático cuando está HOT
+      if (autoAnalysisEnabled && semaphore.alerta === 'HOT') {
+        const now = Date.now()
+        const fiveMinutes = 5 * 60 * 1000
+        
+        // Throttle: no más de una vez cada 5 minutos
+        if (now - lastAutoAnalysisTime > fiveMinutes) {
+          console.log('[main] Disparando análisis automático (HOT detectado)')
+          lastAutoAnalysisTime = now
+          
+          try {
+            const data = {
+              indicators,
+              semaphore,
+              klines: klines5m.slice(-10),
+              screenshotBase64: null,
+              modoOperacion: 'demo',
+              preguntaUsuario: '',
+            }
+            
+            const resultado = await analyzeTrade(data)
+            mainWindow.webContents.send('auto-analysis', resultado)
+          } catch (err) {
+            console.error('[main] Error en análisis automático:', err.message)
+          }
+        }
+      }
+    }
+  })
+
   createWindow()
   console.log('[main] createWindow() ejecutado')
 
@@ -80,9 +332,9 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => {
   console.log('[main] Todas las ventanas cerradas')
+  stopBybit()
   if (process.platform !== 'darwin') {
     console.log('[main] Cerrando aplicación')
     app.quit()
   }
-})
 })
