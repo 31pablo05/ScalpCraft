@@ -17,6 +17,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getOpenTrade: () => ipcRenderer.invoke('get-open-trade'),
   getPesos: () => ipcRenderer.invoke('get-pesos'),
   updatePeso: (filtro, peso) => ipcRenderer.invoke('update-peso', { filtro, peso }),
+  onSemaphoreUpdate: (callback) => {
+    const listener = (event, data) => callback(event, data)
+    ipcRenderer.on('semaphore-update', listener)
+    return () => ipcRenderer.removeListener('semaphore-update', listener)
+  },
   analyzeTrade: (pregunta, screenshotBase64) => ipcRenderer.invoke('analyze-trade', { preguntaUsuario: pregunta, screenshotBase64 }),
   analyzeStats: (pregunta) => ipcRenderer.invoke('analyze-stats', { pregunta }),
   setAutoAnalysis: (enabled) => ipcRenderer.invoke('set-auto-analysis', enabled),

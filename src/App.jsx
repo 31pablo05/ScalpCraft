@@ -39,6 +39,10 @@ export default function App() {
 
     loadInitialData()
 
+    const offSemaphore = window.electronAPI.onSemaphoreUpdate?.((event, data) => {
+      if (data) setSemaphore(data)
+    })
+
     // Escuchar actualizaciones en vivo
     window.electronAPI.onMarketUpdate((event, data) => {
       if (data) {
@@ -65,6 +69,7 @@ export default function App() {
 
     // Cleanup
     return () => {
+      offSemaphore?.()
       window.electronAPI.removeMarketUpdateListener()
       window.electronAPI.removeAutoAnalysisListener()
       window.removeEventListener('resize', handleResize)

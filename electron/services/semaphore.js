@@ -1,14 +1,33 @@
+const { PESOS_INICIALES } = require('./db')
+const { getPesos } = require('./trades')
+
 // Estado manual del filtro de Estructura S/R
 let srFilterState = 'gris'
 
-// Pesos de cada filtro para el score
-const WEIGHTS = {
-  sesgo: 1.0,
-  cruce: 1.5,
-  dmi: 1.5,
-  rsi: 1.0,
-  cierre: 2.0,
-  estructura: 1.5
+const ALIAS_PESOS = {
+  sesgo_ema200: 'sesgo',
+  cruce_12_21: 'cruce',
+  dmi_adx: 'dmi',
+  cierre_ema12: 'cierre',
+  estructura_sr: 'estructura',
+}
+
+let WEIGHTS = { ...PESOS_INICIALES }
+
+function reloadWeights() {
+  try {
+    const next = { ...PESOS_INICIALES }
+    for (const row of getPesos()) {
+      const clave = ALIAS_PESOS[row.filtro] || row.filtro
+      if (clave in next && Number.isFinite(Number(row.peso))) {
+        next[clave] = Number(row.peso)
+      }
+    }
+    WEIGHTS = next
+  } catch (err) {
+    console.error('[Semaphore] No se pudieron leer los pesos:', err.message)
+  }
+  return { ...WEIGHTS }
 }
 
 /**
@@ -304,6 +323,8 @@ function evaluateSemaphore(indicators) {
     return null
   }
 
+  reloadWeights()
+
   try {
     // Evaluar cada filtro
     const filtros = {
@@ -328,6 +349,7 @@ function evaluateSemaphore(indicators) {
       filtros,
       score,
       alerta,
+      pesos: { ...WEIGHTS },
       verdeCount: counts.verdeCount,
       amarilloCount: counts.amarilloCount,
       rojoCount: counts.rojoCount,
@@ -362,5 +384,6 @@ function getSRFilter() {
 module.exports = {
   evaluateSemaphore,
   setSRFilter,
-  getSRFilter
+  getSRFilter,
+  reloadWeights,
 }

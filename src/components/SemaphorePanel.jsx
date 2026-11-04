@@ -61,6 +61,7 @@ export default function SemaphorePanel({ semaphore, onSRFilterChange }) {
   }
 
   const { filtros, score, alerta } = semaphore
+  const pesos = semaphore.pesos || {}
 
   return (
     <div className="bg-slate-900 rounded-lg border border-slate-800 p-3">
@@ -105,7 +106,7 @@ export default function SemaphorePanel({ semaphore, onSRFilterChange }) {
               estado={filtros.sesgo.estado}
               label={filtros.sesgo.label}
               valor={filtros.sesgo.valor}
-              peso={1.0}
+              peso={pesos.sesgo ?? 1}
             />
             <div className="border-b border-slate-800/50"></div>
           </>
@@ -119,7 +120,7 @@ export default function SemaphorePanel({ semaphore, onSRFilterChange }) {
               estado={filtros.cruce.estado}
               label={filtros.cruce.label}
               valor={filtros.cruce.valor}
-              peso={1.5}
+              peso={pesos.cruce ?? 1.5}
             />
             <div className="border-b border-slate-800/50"></div>
           </>
@@ -133,7 +134,7 @@ export default function SemaphorePanel({ semaphore, onSRFilterChange }) {
               estado={filtros.dmi.estado}
               label={filtros.dmi.label}
               valor={filtros.dmi.valor}
-              peso={1.5}
+              peso={pesos.dmi ?? 1.5}
             />
             <div className="border-b border-slate-800/50"></div>
           </>
@@ -147,7 +148,7 @@ export default function SemaphorePanel({ semaphore, onSRFilterChange }) {
               estado={filtros.rsi.estado}
               label={filtros.rsi.label}
               valor={filtros.rsi.valor}
-              peso={1.0}
+              peso={pesos.rsi ?? 1}
             />
             <div className="border-b border-slate-800/50"></div>
           </>
@@ -161,7 +162,7 @@ export default function SemaphorePanel({ semaphore, onSRFilterChange }) {
               estado={filtros.cierre.estado}
               label={filtros.cierre.label}
               valor={filtros.cierre.valor}
-              peso={2.0}
+              peso={pesos.cierre ?? 2}
               destacado={true}
             />
             <div className="border-b border-slate-800/50"></div>
@@ -176,7 +177,7 @@ export default function SemaphorePanel({ semaphore, onSRFilterChange }) {
               estado={filtros.estructura.estado}
               label={filtros.estructura.label}
               valor={filtros.estructura.valor}
-              peso={1.5}
+              peso={pesos.estructura ?? 1.5}
             />
             
             {/* Controles manuales para S/R */}

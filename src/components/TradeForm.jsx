@@ -6,16 +6,17 @@ export default function TradeForm({ indicators, semaphore, onTradeSaved }) {
   const [saving, setSaving] = useState(false)
   const [showCloseModal, setShowCloseModal] = useState(false)
   const [closeResult, setCloseResult] = useState(null)
+  const [error, setError] = useState('')
 
   // Estado del formulario de entrada
   const [formData, setFormData] = useState({
     direccion: 'long',
-    estrategia: 'Tendencia + Cruce',
+    estrategia: 'tendencia_cruce',
     timeframe_entrada: '5m',
     timeframe_sesgo: '30m',
     precio_entrada: '',
-    stop_loss: '',
-    take_profit: '',
+    precio_stop: '',
+    precio_target: '',
     apalancamiento: 20,
     monto_usdt: '',
     notas: ''
@@ -32,10 +33,16 @@ export default function TradeForm({ indicators, semaphore, onTradeSaved }) {
     const loadOpenTrade = async () => {
       try {
         const trade = await window.electronAPI.getOpenTrade()
-        setOpenTrade(trade)
+        if (trade?.error) {
+          setError(trade.error)
+          setOpenTrade(null)
+        } else {
+          setOpenTrade(trade)
+        }
         setLoading(false)
       } catch (err) {
         console.error('[TradeForm] Error cargando trade abierto:', err)
+        setError('No se pudo cargar la operación abierta')
         setLoading(false)
       }
     }
@@ -58,8 +65,8 @@ export default function TradeForm({ indicators, semaphore, onTradeSaved }) {
   // Calcular ratio R/B
   const calculateRatio = () => {
     const entrada = parseFloat(formData.precio_entrada)
-    const stop = parseFloat(formData.stop_loss)
-    const target = parseFloat(formData.take_profit)
+    const stop = parseFloat(formData.precio_stop)
+    const target = parseFloat(formData.precio_target)
 
     if (!entrada || !stop || !target) return null
 
@@ -80,7 +87,7 @@ export default function TradeForm({ indicators, semaphore, onTradeSaved }) {
   // Sugerir take profit automáticamente
   const suggestTakeProfit = () => {
     const entrada = parseFloat(formData.precio_entrada)
-    const stop = parseFloat(formData.stop_loss)
+    const stop = parseFloat(formData.precio_stop)
 
     if (!entrada || !stop) return
 
@@ -93,7 +100,7 @@ export default function TradeForm({ indicators, semaphore, onTradeSaved }) {
       suggestedTP = entrada - (riesgo * 2)
     }
 
-    setFormData(prev => ({ ...prev, take_profit: suggestedTP.toFixed(2) }))
+    setFormData(prev => ({ ...prev, precio_target: suggestedTP.toFixed(2) }))
   }
 
   // Calcular PnL estimado del trade abierto
@@ -121,35 +128,51 @@ export default function TradeForm({ indicators, semaphore, onTradeSaved }) {
 
   // Guardar nueva entrada
   const handleSaveEntry = async () => {
-    if (!formData.precio_entrada || !formData.stop_loss) return
+    if (!formData.precio_entrada || !formData.precio_stop) return
 
     setSaving(true)
     try {
       const tradeData = {
         modo: 'demo',
+        estrategia: formData.estrategia,
         direccion: formData.direccion,
+        timeframe_entrada: formData.timeframe_entrada,
+        timeframe_sesgo: formData.timeframe_sesgo,
         precio_entrada: parseFloat(formData.precio_entrada),
-        stop_loss: parseFloat(formData.stop_loss),
-        take_profit: formData.take_profit ? parseFloat(formData.take_profit) : null,
+        precio_stop: parseFloat(formData.precio_stop),
+        precio_target: formData.precio_target ? parseFloat(formData.precio_target) : null,
+        ratio_rb: ratio,
+        apalancamiento: Number(formData.apalancamiento) || 20,
+        monto_usdt: formData.monto_usdt ? parseFloat(formData.monto_usdt) : null,
         resultado: 'abierta',
-        score_confluencia: semaphore?.score || null,
-        filtros_verdes: semaphore?.verdeCount || null,
-        cierre_confirmado_ema12: indicators?.candleVsEma12 !== 'none' ? 1 : 0,
-        notas: formData.notas || null
+        score_confluencia: semaphore?.score ?? null,
+        alerta: semaphore?.alerta || null,
+        semaforos_verdes: semaphore?.verdeCount ?? null,
+        direccion_semaforo: indicators?.sesgoBias || null,
+        estado_semaforos: semaphore?.filtros ? JSON.stringify(semaphore.filtros) : null,
+        adx_valor: indicators?.adx ?? null,
+        rsi_valor: indicators?.rsi ?? null,
+        ema12_valor: indicators?.ema12 ?? null,
+        ema21_valor: indicators?.ema21 ?? null,
+        sma200_valor: indicators?.ema200 ?? null,
+        sesgo_superior: indicators?.sesgoBias || null,
+        cierre_confirmado_ema12: indicators?.candleVsEma12 && indicators.candleVsEma12 !== 'none' ? 1 : 0,
+        notas_entrada: formData.notas || null
       }
 
       const result = await window.electronAPI.saveTrade(tradeData)
       
-      if (result.ok) {
+      if (result?.ok) {
+        setError('')
         // Limpiar formulario
         setFormData({
           direccion: 'long',
-          estrategia: 'Tendencia + Cruce',
+          estrategia: 'tendencia_cruce',
           timeframe_entrada: '5m',
           timeframe_sesgo: '30m',
           precio_entrada: '',
-          stop_loss: '',
-          take_profit: '',
+          precio_stop: '',
+          precio_target: '',
           apalancamiento: 20,
           monto_usdt: '',
           notas: ''
@@ -160,9 +183,14 @@ export default function TradeForm({ indicators, semaphore, onTradeSaved }) {
         setOpenTrade(trade)
 
         if (onTradeSaved) onTradeSaved()
+      } else {
+        const mensaje = result?.error || 'No se pudo registrar la operación'
+        console.error('[TradeForm] Error guardando trade:', mensaje)
+        setError(mensaje)
       }
     } catch (err) {
       console.error('[TradeForm] Error guardando trade:', err)
+      setError(err.message || 'No se pudo registrar la operación')
     } finally {
       setSaving(false)
     }
@@ -185,15 +213,26 @@ export default function TradeForm({ indicators, semaphore, onTradeSaved }) {
 
     setSaving(true)
     try {
-      await window.electronAPI.updateTrade(openTrade.id, {
+      const inicio = new Date(openTrade.fecha_hora).getTime()
+      const duracion = Number.isFinite(inicio) ? Math.round((Date.now() - inicio) / 60000) : null
+      const result = await window.electronAPI.updateTrade(openTrade.id, {
         resultado: closeResult,
         precio_salida: indicators?.lastClose || openTrade.precio_entrada,
         pnl_usdt: parseFloat(closeData.pnl_usdt) || 0,
         pnl_percent: parseFloat(closeData.pnl_usdt) || 0,
-        motivo_cierre: closeData.notas || null,
-        fecha_hora_cierre: new Date().toISOString()
+        notas_salida: closeData.notas || null,
+        fecha_hora_cierre: new Date().toISOString(),
+        duracion_minutos: duracion
       })
 
+      if (result?.ok === false || result?.error) {
+        const mensaje = result.error || 'No se pudo cerrar la operación'
+        console.error('[TradeForm] Error cerrando trade:', mensaje)
+        setError(mensaje)
+        return
+      }
+
+      setError('')
       setOpenTrade(null)
       setShowCloseModal(false)
       setCloseData({ pnl_usdt: '', notas: '' })
@@ -201,6 +240,7 @@ export default function TradeForm({ indicators, semaphore, onTradeSaved }) {
       if (onTradeSaved) onTradeSaved()
     } catch (err) {
       console.error('[TradeForm] Error cerrando trade:', err)
+      setError(err.message || 'No se pudo cerrar la operación')
     } finally {
       setSaving(false)
     }
@@ -224,6 +264,7 @@ export default function TradeForm({ indicators, semaphore, onTradeSaved }) {
         <h3 className="text-xs uppercase tracking-wider text-slate-400 pb-2 mb-3 border-b border-slate-800">
           Operación Abierta
         </h3>
+        {error && <p className="text-red-400 text-xs mb-2">{error}</p>}
 
         {/* Banner de operación abierta */}
         <div className="bg-amber-500/10 border border-amber-500/30 rounded-lg p-3 mb-3">
@@ -238,11 +279,11 @@ export default function TradeForm({ indicators, semaphore, onTradeSaved }) {
           <div className="grid grid-cols-2 gap-2 text-xs">
             <div>
               <span className="text-slate-500">Stop:</span>
-              <span className="text-red-400 ml-1 font-mono">${openTrade.stop_loss?.toFixed(2)}</span>
+              <span className="text-red-400 ml-1 font-mono">${openTrade.precio_stop?.toFixed(2)}</span>
             </div>
             <div>
               <span className="text-slate-500">Target:</span>
-              <span className="text-emerald-400 ml-1 font-mono">${openTrade.take_profit?.toFixed(2)}</span>
+              <span className="text-emerald-400 ml-1 font-mono">${openTrade.precio_target?.toFixed(2)}</span>
             </div>
           </div>
         </div>
@@ -334,6 +375,7 @@ export default function TradeForm({ indicators, semaphore, onTradeSaved }) {
       <h3 className="text-xs uppercase tracking-wider text-slate-400 pb-2 mb-3 border-b border-slate-800">
         Registrar Operación
       </h3>
+      {error && <p className="text-red-400 text-xs mb-2">{error}</p>}
 
       <div className="space-y-3">
         {/* Dirección */}
@@ -381,11 +423,11 @@ export default function TradeForm({ indicators, semaphore, onTradeSaved }) {
             <input
               type="number"
               step="0.01"
-              value={formData.stop_loss}
+              value={formData.precio_stop}
               onChange={(e) => {
-                handleChange('stop_loss', e.target.value)
+                handleChange('precio_stop', e.target.value)
                 // Si hay entrada y stop pero no target, sugerir target
-                if (formData.precio_entrada && e.target.value && !formData.take_profit) {
+                if (formData.precio_entrada && e.target.value && !formData.precio_target) {
                   setTimeout(suggestTakeProfit, 100)
                 }
               }}
@@ -408,8 +450,8 @@ export default function TradeForm({ indicators, semaphore, onTradeSaved }) {
           <input
             type="number"
             step="0.01"
-            value={formData.take_profit}
-            onChange={(e) => handleChange('take_profit', e.target.value)}
+            value={formData.precio_target}
+            onChange={(e) => handleChange('precio_target', e.target.value)}
             className="w-full px-2 py-1.5 bg-slate-800 border border-slate-700 rounded text-sm text-white focus:outline-none focus:border-emerald-500"
             placeholder="Target"
           />
@@ -470,7 +512,7 @@ export default function TradeForm({ indicators, semaphore, onTradeSaved }) {
         {/* Botón guardar */}
         <button
           onClick={handleSaveEntry}
-          disabled={!formData.precio_entrada || !formData.stop_loss || saving}
+          disabled={!formData.precio_entrada || !formData.precio_stop || saving}
           className="w-full py-2 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-700 disabled:text-slate-500 text-white rounded-md text-sm font-medium transition-colors"
         >
           {saving ? '✓ Registrando...' : '📝 Registrar entrada'}

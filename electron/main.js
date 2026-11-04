@@ -5,8 +5,8 @@ require('dotenv').config()
 const { initDB } = require('./services/db')
 const { initBybit, getKlines, onNewCandle, stopBybit, isConnected } = require('./services/bybit')
 const { calculateIndicators } = require('./services/indicators')
-const { evaluateSemaphore, setSRFilter, getSRFilter } = require('./services/semaphore')
-const { saveTrade, updateTrade, getTrades, getStats, getOpenTrade, getPesos, updatePeso } = require('./services/trades')
+const { evaluateSemaphore, setSRFilter, getSRFilter, reloadWeights } = require('./services/semaphore')
+const { saveTrade, updateTrade, getTrades, getStats, getOpenTrade, getPesos, updatePeso, evaluarSenalesPendientes } = require('./services/trades')
 const { analyzeTrade, analyzeStats } = require('./services/claude')
 
 const isDev = !app.isPackaged
@@ -199,13 +199,31 @@ ipcMain.handle('get-pesos', async () => {
   }
 })
 
+function publicarSemaforo() {
+  const klines5m = getKlines('5')
+  const indicators = calculateIndicators(klines5m)
+  const semaphore = evaluateSemaphore(indicators)
+  if (mainWindow && !mainWindow.isDestroyed() && semaphore) {
+    mainWindow.webContents.send('semaphore-update', semaphore)
+  }
+  return semaphore
+}
+
 ipcMain.handle('update-peso', async (event, { filtro, peso }) => {
   try {
-    updatePeso(filtro, peso)
-    return { ok: true }
+    const result = updatePeso(filtro, peso)
+    if (!result.ok) return result
+    reloadWeights()
+    let semaphore = null
+    try {
+      semaphore = publicarSemaforo()
+    } catch (err) {
+      console.error('[main] Peso guardado, pero no se pudo recalcular el semáforo:', err.message)
+    }
+    return { ok: true, semaphore }
   } catch (err) {
     console.error('[main] Error actualizando peso:', err.message)
-    return { error: err.message }
+    return { ok: false, error: err.message }
   }
 })
 
@@ -282,6 +300,12 @@ app.whenReady().then(async () => {
     const klines5m = getKlines('5')
     const indicators = calculateIndicators(klines5m)
     const semaphore = evaluateSemaphore(indicators)
+
+    try {
+      evaluarSenalesPendientes(klines5m)
+    } catch (err) {
+      console.error('[main] Error evaluando señales:', err.message)
+    }
     
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('market-update', {
