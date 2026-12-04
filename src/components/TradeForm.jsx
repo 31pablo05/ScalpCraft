@@ -68,6 +68,7 @@ export default function TradeForm({ indicators, semaphore, vetoActivo = false, o
   const [formData, setFormData] = useState(FORM_INICIAL)
   const [closeData, setCloseData] = useState({ precio_salida: '', pnl_usdt: '', motivo: 'target', sigue_plan: true, notas: '' })
   const prellenado = useRef(false)
+  const targetManual = useRef(false) // true cuando el usuario escribió el target a mano
 
   useEffect(() => {
     window.electronAPI.getOpenTrade()
@@ -148,6 +149,7 @@ export default function TradeForm({ indicators, semaphore, vetoActivo = false, o
 
       setFormData(FORM_INICIAL)
       prellenado.current = false
+      targetManual.current = false
       setOpenTrade(await window.electronAPI.getOpenTrade())
       onTradeSaved?.()
     } catch (err) {
@@ -370,7 +372,8 @@ export default function TradeForm({ indicators, semaphore, vetoActivo = false, o
               onChange={(e) => {
                 const next = { ...formData, stop_loss: e.target.value }
                 handleChange('stop_loss', e.target.value)
-                if (!formData.take_profit) sugerirTarget(next)
+                // Se recalcula con cada dígito mientras no hayas tocado el target a mano
+                if (!targetManual.current) sugerirTarget(next)
               }}
               className={inputCls} />
           </div>
@@ -379,10 +382,13 @@ export default function TradeForm({ indicators, semaphore, vetoActivo = false, o
         <div>
           <div className="flex items-center justify-between mb-1">
             <label className="text-xs text-slate-400">Take Profit</label>
-            <button onClick={() => sugerirTarget()} className="text-xs text-emerald-400 hover:text-emerald-300">Auto (2:1)</button>
+            <button onClick={() => { targetManual.current = false; sugerirTarget() }} className="text-xs text-emerald-400 hover:text-emerald-300">Auto (2:1)</button>
           </div>
           <input type="number" step="0.1" value={formData.take_profit}
-            onChange={(e) => handleChange('take_profit', e.target.value)} className={inputCls} />
+            onChange={(e) => {
+              targetManual.current = e.target.value !== ''
+              handleChange('take_profit', e.target.value)
+            }} className={inputCls} />
         </div>
 
         <div className="grid grid-cols-2 gap-2">

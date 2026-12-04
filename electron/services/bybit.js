@@ -75,6 +75,14 @@ function upsertCandle(arr, candle) {
   } else if (!last || candle.time > last.time) {
     arr.push(candle);
     if (arr.length > MAX_VELAS) arr.shift();
+  } else {
+    // Vela más vieja que la última (ej. backfill que llega después de una vela en vivo):
+    // se inserta en su lugar por timestamp para no dejar huecos en los indicadores.
+    let i = arr.length - 1;
+    while (i >= 0 && arr[i].time > candle.time) i--;
+    if (i >= 0 && arr[i].time === candle.time) arr[i] = candle;
+    else arr.splice(i + 1, 0, candle);
+    if (arr.length > MAX_VELAS) arr.shift();
   }
 }
 
