@@ -247,7 +247,7 @@ export default function TradeForm({ indicators, semaphore, vetoActivo = false, o
 
         <div className="mb-3 p-3 bg-slate-800/50 rounded-lg grid grid-cols-2 gap-2">
           <div>
-            <div className="text-xs text-slate-400 mb-1">Ahora en R</div>
+            <div className="text-xs text-slate-400 mb-1">Ahora (R bruto)</div>
             <div className={`text-xl font-bold font-mono ${(previewCierre?.r ?? 0) >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
               {previewCierre?.r != null ? `${previewCierre.r >= 0 ? '+' : ''}${previewCierre.r.toFixed(2)}R` : '—'}
             </div>

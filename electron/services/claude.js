@@ -232,7 +232,9 @@ async function analyzeStats(statsData) {
 Tu objetivo: identificar QUÉ está funcionando y QUÉ no, y sugerir UN cambio concreto y testeable a la estrategia. No más de uno a la vez.
 
 Basate SOLO en los datos. No inventes patrones que no estén en los números.
-Si hay pocos datos (menos de 20 trades), decirlo honestamente y pedir más antes de sacar conclusiones.
+Si hay pocos datos (menos de 30 trades), decirlo honestamente y pedir más antes de sacar conclusiones.
+La métrica que manda es la EXPECTATIVA neta por trade (en R y en USDT), no el winrate.
+Las diferencias entre grupos con menos de ~20 trades cada uno son ruido: no las presentes como patrones.
 
 Formato:
 1. DIAGNÓSTICO: [qué dicen los números]
@@ -260,6 +262,21 @@ Winrate CON cierre confirmado: ${stats?.cierreConfirmadoWinrate?.toFixed(1) || '
 Winrate SIN cierre confirmado: ${stats?.sinCierreWinrate?.toFixed(1) || '0'}%
 Diferencia: ${((stats?.cierreConfirmadoWinrate || 0) - (stats?.sinCierreWinrate || 0)).toFixed(1)} puntos
 `
+
+    const e = stats?.edge
+    if (e) {
+      userMessage += `
+VENTAJA (EDGE), comisiones incluidas:
+Trades cerrados: ${e.n}
+Expectativa por trade: ${e.expectativaR ?? '—'}R | ${e.expectativaUSDT ?? '—'} USDT
+Profit factor: ${e.profitFactor ?? '—'}
+Winrate rango 95%: ${e.winrateIC95?.join('–')}% | Winrate necesario para no perder: ${e.winrateBreakeven ?? '—'}%
+Drawdown máx: ${e.maxDrawdownUSDT ?? '—'} USDT | Peor racha: ${e.peorRachaPerdedora} | Comisiones: ${e.comisionesUSDT ?? '—'} USDT
+Por plan: ${JSON.stringify(e.porPlan)}
+Por cierre confirmado: ${JSON.stringify(e.porCierreConfirmado)}
+Por score: ${JSON.stringify(e.porScore)}
+`
+    }
 
     // Agregar detalle de los últimos trades
     if (trades && trades.length > 0) {

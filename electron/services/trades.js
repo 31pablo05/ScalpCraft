@@ -108,15 +108,20 @@ function calcularCierre(trade, precioSalida) {
 
   let pnl_usdt = null
   let comision_usdt = null
+  let r_neto = r_multiple
   if (trade.monto_usdt > 0) {
     const nocional = trade.monto_usdt * apalancamiento
     comision_usdt = nocional * COMISION_TAKER * 2
     pnl_usdt = nocional * (movimiento / entrada) - comision_usdt
+    // R NETO: el resultado en USDT dividido por lo que arriesgabas al stop.
+    // Con stops chicos y 20x, la comisión se come una parte grande de cada R.
+    const riesgoUSDT = nocional * (riesgo / entrada)
+    if (riesgoUSDT > 0) r_neto = pnl_usdt / riesgoUSDT
   }
 
   const redondear = (n, d) => (n == null ? null : Math.round(n * 10 ** d) / 10 ** d)
   return {
-    r_multiple: redondear(r_multiple, 2),
+    r_multiple: redondear(r_neto, 2),
     pnl_percent: redondear(pnl_percent, 2),
     pnl_usdt: redondear(pnl_usdt, 4),
     comision_usdt: redondear(comision_usdt, 4),
@@ -279,7 +284,115 @@ function getStats(modo = 'demo') {
     avgScoreGanadas: Math.round(scores.avgScoreGanadas * 10) / 10,
     avgScorePerdidas: Math.round(scores.avgScorePerdidas * 10) / 10,
     cierreConfirmadoWinrate: Math.round(cierreConfirmadoWinrate * 10) / 10,
-    sinCierreWinrate: Math.round(sinCierreWinrate * 10) / 10
+    sinCierreWinrate: Math.round(sinCierreWinrate * 10) / 10,
+    edge: getEdgeStats(modo)
+  }
+}
+
+// Intervalo de confianza de Wilson (95%) para el winrate: con pocos trades
+// el winrate "real" puede estar muy lejos del observado.
+function wilson(ganadas, n, z = 1.96) {
+  if (n === 0) return [0, 0]
+  const p = ganadas / n
+  const den = 1 + z * z / n
+  const centro = (p + z * z / (2 * n)) / den
+  const margen = (z * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))) / den
+  return [Math.max(0, centro - margen) * 100, Math.min(1, centro + margen) * 100]
+}
+
+function resumenGrupo(trades) {
+  const n = trades.length
+  const conR = trades.filter(t => t.r_multiple != null)
+  const ganadas = trades.filter(t => t.resultado === 'ganada').length
+  const sumaR = conR.reduce((a, t) => a + t.r_multiple, 0)
+  return {
+    n,
+    winrate: n ? Math.round((ganadas / n) * 1000) / 10 : null,
+    expectativaR: conR.length ? Math.round((sumaR / conR.length) * 100) / 100 : null,
+  }
+}
+
+/**
+ * Métricas para saber si la estrategia tiene ventaja (edge) de verdad.
+ * El winrate solo no dice nada: un 60% de aciertos con ganancias chicas y
+ * pérdidas grandes pierde plata. Lo que importa es la expectativa por trade.
+ */
+function getEdgeStats(modo = 'demo') {
+  const db = getDB()
+  const cerrados = db.prepare(`
+    SELECT * FROM trades
+    WHERE modo = ? AND resultado IN ('ganada', 'perdida', 'breakeven')
+    ORDER BY COALESCE(fecha_hora_cierre, fecha_hora) ASC
+  `).all(modo)
+
+  const n = cerrados.length
+  const ganadas = cerrados.filter(t => t.resultado === 'ganada')
+  const perdidas = cerrados.filter(t => t.resultado === 'perdida')
+  const conPnl = cerrados.filter(t => t.pnl_usdt != null)
+  const conR = cerrados.filter(t => t.r_multiple != null)
+
+  const sum = (arr, k) => arr.reduce((a, t) => a + (t[k] || 0), 0)
+  const brutoGanado = sum(conPnl.filter(t => t.pnl_usdt > 0), 'pnl_usdt')
+  const brutoPerdido = Math.abs(sum(conPnl.filter(t => t.pnl_usdt < 0), 'pnl_usdt'))
+  const promGanancia = ganadas.length ? sum(ganadas, 'pnl_usdt') / ganadas.length : 0
+  const promPerdida = perdidas.length ? Math.abs(sum(perdidas, 'pnl_usdt')) / perdidas.length : 0
+
+  // R se guarda neto de comisiones cuando se conoce el margen
+  // Curva de capital, drawdown máximo y racha perdedora
+  let equity = 0, pico = 0, maxDD = 0, racha = 0, peorRacha = 0
+  for (const t of conPnl) {
+    equity += t.pnl_usdt
+    pico = Math.max(pico, equity)
+    maxDD = Math.max(maxDD, pico - equity)
+  }
+  for (const t of cerrados) {
+    racha = t.resultado === 'perdida' ? racha + 1 : 0
+    peorRacha = Math.max(peorRacha, racha)
+  }
+
+  const decididos = ganadas.length + perdidas.length
+  const [icMin, icMax] = wilson(ganadas.length, decididos)
+  const winrateBreakeven = promGanancia + promPerdida > 0
+    ? (promPerdida / (promGanancia + promPerdida)) * 100
+    : null
+
+  const agrupar = (fn) => {
+    const grupos = {}
+    for (const t of cerrados) {
+      const k = fn(t)
+      if (k == null) continue
+      ;(grupos[k] = grupos[k] || []).push(t)
+    }
+    return Object.fromEntries(Object.entries(grupos).map(([k, v]) => [k, resumenGrupo(v)]))
+  }
+
+  const r2 = (x) => (x == null ? null : Math.round(x * 100) / 100)
+  const expectativaR = conR.length ? sum(conR, 'r_multiple') / conR.length : null
+
+  let veredicto
+  if (n < 30) veredicto = `Muestra chica (${n}/30 trades): todavía no se puede saber si hay ventaja.`
+  else if (expectativaR != null && expectativaR > 0 && icMin > (winrateBreakeven ?? 100)) veredicto = 'Hay señales de ventaja: el winrate mínimo probable supera el necesario para no perder.'
+  else if (expectativaR != null && expectativaR <= 0) veredicto = 'Sin ventaja: la expectativa por trade es cero o negativa. No pasar a real.'
+  else veredicto = 'Resultado positivo pero dentro del margen de suerte. Seguir en demo y juntar más trades.'
+
+  return {
+    n,
+    expectativaR: r2(expectativaR),
+    expectativaUSDT: conPnl.length ? r2(sum(conPnl, 'pnl_usdt') / conPnl.length) : null,
+    profitFactor: brutoPerdido > 0 ? r2(brutoGanado / brutoPerdido) : null,
+    promGanancia: r2(promGanancia),
+    promPerdida: r2(promPerdida),
+    winrateBreakeven: winrateBreakeven == null ? null : Math.round(winrateBreakeven * 10) / 10,
+    winrateIC95: [Math.round(icMin * 10) / 10, Math.round(icMax * 10) / 10],
+    maxDrawdownUSDT: r2(maxDD),
+    peorRachaPerdedora: peorRacha,
+    comisionesUSDT: r2(sum(cerrados, 'comision_usdt')),
+    porPlan: agrupar(t => (t.sigue_plan == null ? null : t.sigue_plan ? 'siguio_plan' : 'fuera_de_plan')),
+    porCierreConfirmado: agrupar(t => (t.cierre_confirmado_ema12 ? 'espero_cierre' : 'se_adelanto')),
+    porVeto: agrupar(t => (t.fundamental_veto ? 'con_veto' : 'sin_veto')),
+    porDireccion: agrupar(t => t.direccion),
+    porScore: agrupar(t => (t.score_confluencia == null ? null : t.score_confluencia >= 75 ? 'HOT' : t.score_confluencia >= 50 ? 'WARM' : 'COLD')),
+    veredicto,
   }
 }
 
@@ -328,6 +441,7 @@ module.exports = {
   calcularCierre,
   getTrades,
   getStats,
+  getEdgeStats,
   getOpenTrade,
   getPesos,
   updatePeso
