@@ -108,6 +108,7 @@ export default function App() {
   // Handler para veto
   const handleVetoToggle = (nuevoEstado, razon = '') => {
     setVetoActivo(nuevoEstado)
+    window.electronAPI.setVeto?.(nuevoEstado)
     if (nuevoEstado) {
       setVetoRazon(razon)
     }
@@ -146,7 +147,7 @@ export default function App() {
 
   // Beep cuando el score llega a HOT
   useEffect(() => {
-    if (semaphore?.alerta === 'HOT' && previousAlertaRef.current !== 'HOT') {
+    if (semaphore?.alerta === 'HOT' && previousAlertaRef.current !== 'HOT' && !vetoActivo) {
       // Reproducir beep
       try {
         const ctx = new AudioContext()
