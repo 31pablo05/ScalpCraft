@@ -103,6 +103,9 @@ export default function Stats({ visible }) {
           </button>
         </div>
 
+        {/* Sección 0 - ¿Hay ventaja? (edge) */}
+        {!loading && stats?.edge && <EdgePanel edge={stats.edge} />}
+
         {/* Sección 1 - Métricas principales */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           {/* Winrate */}
@@ -360,11 +363,11 @@ export default function Stats({ visible }) {
                         </div>
                         <div>
                           <span className="text-slate-500">ADX:</span>
-                          <span className="text-slate-300 ml-2">{trade.adx_entrada?.toFixed(1) || '—'}</span>
+                          <span className="text-slate-300 ml-2">{(trade.adx_valor ?? trade.adx_entrada)?.toFixed(1) || '—'}</span>
                         </div>
                         <div>
                           <span className="text-slate-500">RSI:</span>
-                          <span className="text-slate-300 ml-2">{trade.rsi_entrada?.toFixed(1) || '—'}</span>
+                          <span className="text-slate-300 ml-2">{(trade.rsi_valor ?? trade.rsi_entrada)?.toFixed(1) || '—'}</span>
                         </div>
                       </div>
 
@@ -449,6 +452,81 @@ export default function Stats({ visible }) {
           </div>
         )}
       </div>
+    </div>
+  )
+}
+
+const ETIQUETAS = {
+  siguio_plan: 'Siguió el plan', fuera_de_plan: 'Fuera del plan',
+  espero_cierre: 'Esperó el cierre', se_adelanto: 'Se adelantó',
+  con_veto: 'Con veto', sin_veto: 'Sin veto',
+  long: 'Long', short: 'Short', HOT: 'Score HOT', WARM: 'Score WARM', COLD: 'Score COLD',
+}
+
+function Metrica({ titulo, valor, ayuda, color = 'text-slate-200' }) {
+  return (
+    <div className="bg-slate-900 rounded-lg border border-slate-800 p-3">
+      <div className={`text-xl font-bold font-mono ${color}`}>{valor}</div>
+      <div className="text-xs text-slate-400">{titulo}</div>
+      {ayuda && <div className="text-[11px] text-slate-500 mt-1">{ayuda}</div>}
+    </div>
+  )
+}
+
+function EdgePanel({ edge }) {
+  const fmt = (n, d = 2, suf = '') => (n == null ? '—' : `${n > 0 && suf !== '%' ? '+' : ''}${n.toFixed(d)}${suf}`)
+  const colorSigno = (n) => (n == null ? 'text-slate-400' : n > 0 ? 'text-emerald-400' : 'text-red-400')
+  const grupos = ['porPlan', 'porCierreConfirmado', 'porScore', 'porDireccion', 'porVeto']
+  const progreso = Math.min(edge.n / 30, 1) * 100
+
+  return (
+    <div className="bg-slate-900/60 rounded-lg border border-slate-700 p-4 space-y-3">
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-semibold text-slate-200">¿La estrategia tiene ventaja?</h3>
+        <span className="text-xs text-slate-500">{edge.n} trades cerrados</span>
+      </div>
+      <div className="h-1.5 bg-slate-800 rounded-full overflow-hidden">
+        <div className="h-full bg-emerald-500" style={{ width: `${progreso}%` }} />
+      </div>
+      <p className="text-sm text-slate-300">{edge.veredicto}</p>
+
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <Metrica titulo="Expectativa por trade (R neto)" valor={fmt(edge.expectativaR, 2, 'R')}
+          color={colorSigno(edge.expectativaR)} ayuda="Lo que ganás en promedio por cada 1R arriesgado, comisiones incluidas" />
+        <Metrica titulo="Expectativa por trade (USDT)" valor={fmt(edge.expectativaUSDT)} color={colorSigno(edge.expectativaUSDT)} />
+        <Metrica titulo="Profit factor" valor={edge.profitFactor == null ? '—' : edge.profitFactor.toFixed(2)}
+          color={edge.profitFactor == null ? 'text-slate-400' : edge.profitFactor > 1 ? 'text-emerald-400' : 'text-red-400'}
+          ayuda="Ganado ÷ perdido. Mayor a 1 = gana plata" />
+        <Metrica titulo="Winrate (rango probable 95%)"
+          valor={`${edge.winrateIC95[0].toFixed(0)}–${edge.winrateIC95[1].toFixed(0)}%`}
+          ayuda={edge.winrateBreakeven != null ? `Necesitás más de ${edge.winrateBreakeven.toFixed(0)}% para no perder` : null} />
+        <Metrica titulo="Drawdown máximo" valor={edge.maxDrawdownUSDT == null ? '—' : `−${edge.maxDrawdownUSDT.toFixed(2)}`} color="text-red-400" />
+        <Metrica titulo="Peor racha perdedora" valor={edge.peorRachaPerdedora} />
+        <Metrica titulo="Comisiones pagadas" valor={edge.comisionesUSDT == null ? '—' : edge.comisionesUSDT.toFixed(2)} color="text-amber-400" />
+        <Metrica titulo="Ganancia / pérdida promedio" valor={`${edge.promGanancia?.toFixed(2) ?? '—'} / ${edge.promPerdida?.toFixed(2) ?? '—'}`} />
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
+        {grupos.map(g => {
+          const entradas = Object.entries(edge[g] || {})
+          if (entradas.length === 0) return null
+          return (
+            <div key={g} className="bg-slate-900 rounded border border-slate-800 p-2 text-xs">
+              {entradas.map(([k, v]) => (
+                <div key={k} className="flex justify-between py-0.5 font-mono">
+                  <span className="text-slate-400 font-sans">{ETIQUETAS[k] || k}</span>
+                  <span className="text-slate-300">
+                    n={v.n} · {v.winrate?.toFixed(0) ?? '—'}% · <span className={colorSigno(v.expectativaR)}>{fmt(v.expectativaR, 2, 'R')}</span>
+                  </span>
+                </div>
+              ))}
+            </div>
+          )
+        })}
+      </div>
+      <p className="text-[11px] text-slate-500">
+        Con menos de ~20 trades por grupo, las diferencias entre grupos son mayormente ruido.
+      </p>
     </div>
   )
 }

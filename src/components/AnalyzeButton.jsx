@@ -3,6 +3,7 @@ import { useState } from 'react'
 export default function AnalyzeButton({ semaphore, onAnalysisStart, onAnalysisComplete, disabled }) {
   const [pregunta, setPregunta] = useState('')
   const [loading, setLoading] = useState(false)
+  const [incluirCaptura, setIncluirCaptura] = useState(false)
 
   const isHot = semaphore?.score >= 75
 
@@ -13,7 +14,7 @@ export default function AnalyzeButton({ semaphore, onAnalysisStart, onAnalysisCo
     if (onAnalysisStart) onAnalysisStart()
 
     try {
-      const resultado = await window.electronAPI.analyzeTrade(pregunta, null)
+      const resultado = await window.electronAPI.analyzeTrade(pregunta, incluirCaptura)
       if (onAnalysisComplete) onAnalysisComplete(resultado)
     } catch (err) {
       console.error('[AnalyzeButton] Error en análisis:', err)
@@ -73,6 +74,14 @@ export default function AnalyzeButton({ semaphore, onAnalysisStart, onAnalysisCo
           disabled={loading}
           className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded text-xs text-slate-300 placeholder-slate-600 focus:outline-none focus:border-emerald-500 disabled:opacity-50"
         />
+      )}
+
+      {!disabled && (
+        <label className="flex items-center gap-2 text-xs text-slate-400">
+          <input type="checkbox" checked={incluirCaptura} disabled={loading}
+            onChange={(e) => setIncluirCaptura(e.target.checked)} />
+          Incluir captura del gráfico (Claude la lee con visión)
+        </label>
       )}
 
       <style>{`

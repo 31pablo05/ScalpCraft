@@ -60,7 +60,7 @@ export default function SemaphorePanel({ semaphore, onSRFilterChange }) {
     )
   }
 
-  const { filtros, score, alerta } = semaphore
+  const { filtros, score, alerta, direccion } = semaphore
 
   return (
     <div className="bg-slate-900 rounded-lg border border-slate-800 p-3">
@@ -68,6 +68,9 @@ export default function SemaphorePanel({ semaphore, onSRFilterChange }) {
       <div className="flex items-center justify-between mb-3 pb-2 border-b border-slate-800">
         <h3 className="text-xs uppercase tracking-wider text-slate-400">
           Semáforo de Confluencia
+          <span className={`ml-2 font-bold ${direccion === 'long' ? 'text-emerald-400' : direccion === 'short' ? 'text-red-400' : 'text-slate-500'}`}>
+            {direccion ? `· ${direccion.toUpperCase()}` : '· SIN SESGO'}
+          </span>
         </h3>
         <span className={getAlertChipClasses(alerta)}>
           {getAlertText(alerta)}

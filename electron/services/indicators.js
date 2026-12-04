@@ -5,7 +5,30 @@ const { EMA, SMA, ADX, RSI } = require('technicalindicators');
  * @param {Array} candles - Array de velas con { time, open, high, low, close, volume }
  * @returns {Object|null} - Objeto con todos los indicadores o null si no hay suficientes datos
  */
-function calculateIndicators(candles) {
+// Cuántas velas hacia atrás cuenta un cruce 12/21 como "reciente"
+const VELAS_CRUCE_RECIENTE = 6;
+
+/**
+ * Sesgo macro según la SMA 200 de un timeframe (precio arriba = long, abajo = short).
+ * Margen de 0.05% para no cambiar de sesgo por ruido pegado a la media.
+ */
+function sesgoSMA200(candles) {
+  if (!candles || candles.length < 200) return { sesgo: null, sma200: null };
+  const closes = candles.map(c => c.close);
+  const sma = SMA.calculate({ period: 200, values: closes });
+  const sma200 = sma[sma.length - 1];
+  const close = closes[closes.length - 1];
+  const diffPercent = (Math.abs(close - sma200) / sma200) * 100;
+  let sesgo = 'neutral';
+  if (diffPercent > 0.05) sesgo = close > sma200 ? 'long' : 'short';
+  return { sesgo, sma200 };
+}
+
+/**
+ * @param {Array} candles - velas de 5m CERRADAS
+ * @param {Array} [candles30m] - velas de 30m cerradas para el sesgo (estrategia multi-timeframe)
+ */
+function calculateIndicators(candles, candles30m = null) {
   // Validar entrada
   if (!candles || !Array.isArray(candles) || candles.length < 50) {
     return null;
@@ -60,6 +83,21 @@ function calculateIndicators(candles) {
     });
     const rsi = rsiArray.length > 0 ? Math.round(rsiArray[rsiArray.length - 1] * 100) / 100 : null;
 
+    // ========== Estado y antigüedad del cruce 12/21 ==========
+    // Antes solo se detectaba el cruce en la vela exacta: el filtro quedaba verde
+    // 5 minutos y después rojo aunque la tendencia siguiera. Ahora se sabe de qué lado
+    // está la 12 y hace cuántas velas cruzó.
+    const off = ema12Array.length - ema21Array.length; // EMA12 arranca antes
+    let emaEstado = ema12Current > ema21Current ? 'bull' : ema12Current < ema21Current ? 'bear' : 'flat';
+    let velasDesdeCruce = null;
+    for (let i = ema21Array.length - 1, n = 0; i > 0 && n <= 50; i--, n++) {
+      const ahora = ema12Array[i + off] - ema21Array[i];
+      const antes = ema12Array[i - 1 + off] - ema21Array[i - 1];
+      if ((ahora > 0) !== (antes > 0)) { velasDesdeCruce = n; break; }
+    }
+    const separacionAnterior = Math.abs(ema12Previous - ema21Previous);
+    const convergiendo = Math.abs(ema12Current - ema21Current) < separacionAnterior;
+
     // ========== Detección de cruce EMA 12 / EMA 21 ==========
     let crossover = 'none';
     if (ema12Previous && ema21Previous) {
@@ -75,18 +113,11 @@ function calculateIndicators(candles) {
       }
     }
 
-    // ========== Posición del precio respecto a EMA 200 ==========
-    let sesgoBias = 'neutral';
-    if (ema200 !== null) {
-      const diff = Math.abs(lastCandle.close - ema200);
-      const diffPercent = (diff / ema200) * 100;
-
-      if (diffPercent > 0.05) {
-        sesgoBias = lastCandle.close > ema200 ? 'long' : 'short';
-      } else {
-        sesgoBias = 'neutral';
-      }
-    }
+    // ========== Sesgo: 30m manda (regla multi-timeframe), 5m confirma ==========
+    const sesgo5 = sesgoSMA200(candles);
+    const sesgo30 = sesgoSMA200(candles30m);
+    const sesgoBias = sesgo30.sesgo ?? sesgo5.sesgo ?? 'neutral';
+    const sesgoTimeframe = sesgo30.sesgo ? '30m' : '5m';
 
     // ========== Vela atravesada por EMA 12 ==========
     let candleVsEma12 = 'none';
@@ -111,7 +142,15 @@ function calculateIndicators(candles) {
       adx: adx,
       rsi: rsi,
       crossover: crossover,
+      emaEstado,
+      velasDesdeCruce,
+      cruceReciente: velasDesdeCruce !== null && velasDesdeCruce <= VELAS_CRUCE_RECIENTE,
+      convergiendo,
       sesgoBias: sesgoBias,
+      sesgoTimeframe,
+      sesgo5m: sesgo5.sesgo,
+      sesgo30m: sesgo30.sesgo,
+      sma200_30m: sesgo30.sma200,
       candleVsEma12: candleVsEma12,
       lastClose: lastCandle.close,
       lastCandle: lastCandle,

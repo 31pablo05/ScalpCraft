@@ -37,10 +37,10 @@ export default function ClaudePanel({ analisis, loading, onAnalyzeStats }) {
       }
     }
 
-    window.electronAPI.onAutoAnalysis(handleAutoAnalysis)
+    const offAuto = window.electronAPI.onAutoAnalysis(handleAutoAnalysis)
 
     return () => {
-      window.electronAPI.removeAutoAnalysisListener()
+      offAuto()
     }
   }, [])
 

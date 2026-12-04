@@ -1,84 +1,181 @@
 const { getDB } = require('./db')
 
+// Columnas que el renderer puede escribir. Todo lo demás se ignora:
+// evita SQL armado con nombres de columna arbitrarios que llegan por IPC.
+const COLUMNAS_TRADE = new Set([
+  'fecha_hora', 'modo', 'estrategia', 'direccion', 'timeframe_entrada', 'timeframe_sesgo',
+  'sesgo_ema200', 'cruce_12_21', 'dmi_confirma', 'adx_valor', 'rsi_valor', 'rsi_en_extremo',
+  'cierre_confirmado_ema12', 'score_confluencia', 'semaforos_verdes', 'filtros_verdes',
+  'estado_semaforos', 'precio_entrada', 'precio_stop', 'precio_target', 'stop_loss',
+  'take_profit', 'ratio_rb', 'apalancamiento', 'monto_usdt', 'resultado', 'pnl_usdt',
+  'pnl_percent', 'r_multiple', 'comision_usdt', 'precio_salida', 'fundamental_veto',
+  'notas', 'motivo_cierre', 'duracion_minutos', 'fecha_hora_cierre', 'sigue_plan', 'captura_path',
+])
+
+const RESULTADOS = new Set(['abierta', 'ganada', 'perdida', 'breakeven'])
+const MODOS = new Set(['demo', 'real'])
+
+// Comisión taker de Bybit en perpetuos USDT (0.055% por lado, nivel VIP 0).
+// Se aplica sobre el NOCIONAL (margen × apalancamiento), entrada + salida.
+const COMISION_TAKER = 0.00055
+
+function filtrarCampos(campos) {
+  const limpio = {}
+  for (const [k, v] of Object.entries(campos || {})) {
+    if (!COLUMNAS_TRADE.has(k) || v === undefined) continue
+    // SQLite no guarda objetos: los serializamos (ej. estado_semaforos)
+    limpio[k] = v !== null && typeof v === 'object' ? JSON.stringify(v) : v
+  }
+  if (limpio.resultado && !RESULTADOS.has(limpio.resultado)) {
+    throw new Error(`Resultado inválido: ${limpio.resultado}`)
+  }
+  if (limpio.modo && !MODOS.has(limpio.modo)) {
+    throw new Error(`Modo inválido: ${limpio.modo}`)
+  }
+  return limpio
+}
+
 /**
  * Guardar un nuevo trade
  */
 function saveTrade(tradeData) {
   const db = getDB()
-  
-  // Valores por defecto
-  const data = {
-    fecha_hora: tradeData.fecha_hora || new Date().toISOString(),
-    modo: tradeData.modo || 'demo',
-    direccion: tradeData.direccion || null,
-    precio_entrada: tradeData.precio_entrada || null,
-    precio_salida: tradeData.precio_salida || null,
-    stop_loss: tradeData.stop_loss || null,
-    take_profit: tradeData.take_profit || null,
-    pnl_usdt: tradeData.pnl_usdt || null,
-    pnl_percent: tradeData.pnl_percent || null,
-    resultado: tradeData.resultado || 'abierta',
-    score_confluencia: tradeData.score_confluencia || null,
-    filtros_verdes: tradeData.filtros_verdes || null,
-    cierre_confirmado_ema12: tradeData.cierre_confirmado_ema12 || 0,
-    motivo_cierre: tradeData.motivo_cierre || null,
-    duracion_minutos: tradeData.duracion_minutos || null,
-    notas: tradeData.notas || null
+  const data = filtrarCampos({
+    fecha_hora: new Date().toISOString(),
+    modo: 'demo',
+    resultado: 'abierta',
+    ...tradeData,
+  })
+
+  const entrada = Number(data.precio_entrada)
+  const stop = Number(data.stop_loss)
+  if (!(entrada > 0) || !(stop > 0)) {
+    throw new Error('Entrada y stop son obligatorios')
+  }
+  if (data.direccion === 'long' && stop >= entrada) {
+    throw new Error('En un LONG el stop tiene que estar por debajo de la entrada')
+  }
+  if (data.direccion === 'short' && stop <= entrada) {
+    throw new Error('En un SHORT el stop tiene que estar por encima de la entrada')
   }
 
-  const stmt = db.prepare(`
-    INSERT INTO trades (
-      fecha_hora, modo, direccion, precio_entrada, precio_salida,
-      stop_loss, take_profit, pnl_usdt, pnl_percent, resultado,
-      score_confluencia, filtros_verdes, cierre_confirmado_ema12,
-      motivo_cierre, duracion_minutos, notas
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `)
+  // Mantener sincronizadas las columnas "viejas" del esquema original
+  data.precio_stop = data.stop_loss
+  if (data.take_profit != null) data.precio_target = data.take_profit
+  if (data.filtros_verdes != null) data.semaforos_verdes = data.filtros_verdes
 
-  const result = stmt.run(
-    data.fecha_hora,
-    data.modo,
-    data.direccion,
-    data.precio_entrada,
-    data.precio_salida,
-    data.stop_loss,
-    data.take_profit,
-    data.pnl_usdt,
-    data.pnl_percent,
-    data.resultado,
-    data.score_confluencia,
-    data.filtros_verdes,
-    data.cierre_confirmado_ema12,
-    data.motivo_cierre,
-    data.duracion_minutos,
-    data.notas
+  const cols = Object.keys(data)
+  const stmt = db.prepare(
+    `INSERT INTO trades (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`
   )
-
-  return result.lastInsertRowid
+  return stmt.run(...cols.map(c => data[c])).lastInsertRowid
 }
 
 /**
- * Actualizar un trade existente
+ * Actualizar un trade existente (solo columnas permitidas)
  */
 function updateTrade(id, fields) {
   const db = getDB()
-  
-  // Construir SET dinámicamente
-  const keys = Object.keys(fields)
+  const data = filtrarCampos(fields)
+  const keys = Object.keys(data)
   if (keys.length === 0) {
-    return { ok: false, error: 'No hay campos para actualizar' }
+    return { ok: false, error: 'No hay campos válidos para actualizar' }
   }
 
   const setClause = keys.map(key => `${key} = ?`).join(', ')
-  const values = keys.map(key => fields[key])
-
-  const stmt = db.prepare(`
-    UPDATE trades SET ${setClause} WHERE id = ?
-  `)
-
-  const result = stmt.run(...values, id)
+  const result = db.prepare(`UPDATE trades SET ${setClause} WHERE id = ?`)
+    .run(...keys.map(k => data[k]), id)
 
   return { ok: true, changes: result.changes }
+}
+
+/**
+ * Calcula el resultado de cerrar un trade a un precio dado.
+ * - r_multiple: cuántas "R" (riesgo inicial) ganaste o perdiste. Es la métrica que
+ *   permite comparar trades de distinto tamaño y medir el edge real.
+ * - pnl_usdt: neto de comisiones si se conoce el margen (monto_usdt).
+ */
+function calcularCierre(trade, precioSalida) {
+  const entrada = trade.precio_entrada
+  const stop = trade.stop_loss ?? trade.precio_stop
+  const signo = trade.direccion === 'short' ? -1 : 1
+  const movimiento = (precioSalida - entrada) * signo
+  const riesgo = Math.abs(entrada - stop)
+
+  const r_multiple = riesgo > 0 ? movimiento / riesgo : null
+  const apalancamiento = trade.apalancamiento || 1
+  const pnl_percent = (movimiento / entrada) * 100 * apalancamiento // % sobre el margen
+
+  let pnl_usdt = null
+  let comision_usdt = null
+  let r_neto = r_multiple
+  if (trade.monto_usdt > 0) {
+    const nocional = trade.monto_usdt * apalancamiento
+    comision_usdt = nocional * COMISION_TAKER * 2
+    pnl_usdt = nocional * (movimiento / entrada) - comision_usdt
+    // R NETO: el resultado en USDT dividido por lo que arriesgabas al stop.
+    // Con stops chicos y 20x, la comisión se come una parte grande de cada R.
+    const riesgoUSDT = nocional * (riesgo / entrada)
+    if (riesgoUSDT > 0) r_neto = pnl_usdt / riesgoUSDT
+  }
+
+  const redondear = (n, d) => (n == null ? null : Math.round(n * 10 ** d) / 10 ** d)
+  return {
+    r_multiple: redondear(r_neto, 2),
+    pnl_percent: redondear(pnl_percent, 2),
+    pnl_usdt: redondear(pnl_usdt, 4),
+    comision_usdt: redondear(comision_usdt, 4),
+  }
+}
+
+/**
+ * Cerrar un trade: calcula R, PnL y duración en el main process.
+ * pnlManual (opcional) pisa el PnL calculado, por ejemplo con el dato exacto de Bybit.
+ */
+function closeTrade(id, { precio_salida, pnl_usdt: pnlManual, motivo_cierre, sigue_plan } = {}) {
+  const db = getDB()
+  const trade = db.prepare('SELECT * FROM trades WHERE id = ?').get(id)
+  if (!trade) throw new Error(`Trade ${id} no existe`)
+  if (trade.resultado !== 'abierta') throw new Error(`El trade ${id} ya está cerrado`)
+
+  const salida = Number(precio_salida)
+  if (!(salida > 0)) throw new Error('Precio de salida inválido')
+
+  const calc = calcularCierre(trade, salida)
+  const hayManual = pnlManual !== undefined && pnlManual !== null && pnlManual !== '' && Number.isFinite(Number(pnlManual))
+  const pnl = hayManual ? Number(pnlManual) : calc.pnl_usdt
+
+  // Si el PnL real de Bybit pisa al estimado, el R tiene que salir de ese PnL real
+  if (hayManual && trade.monto_usdt > 0) {
+    const stop = trade.stop_loss ?? trade.precio_stop
+    const riesgoUSDT = trade.monto_usdt * (trade.apalancamiento || 1) *
+      (Math.abs(trade.precio_entrada - stop) / trade.precio_entrada)
+    if (riesgoUSDT > 0) calc.r_multiple = Math.round((pnl / riesgoUSDT) * 100) / 100
+  }
+
+  // El resultado sale de los números, no de un botón: evita registrar como
+  // "ganada" algo que en realidad perdió por comisiones.
+  const base = pnl ?? calc.r_multiple
+  let resultado = 'breakeven'
+  if (base != null && Math.abs(calc.r_multiple ?? 0) >= 0.1) {
+    resultado = base > 0 ? 'ganada' : 'perdida'
+  }
+
+  const cierre = new Date()
+  const duracion = (cierre - new Date(trade.fecha_hora)) / 60000
+
+  return updateTrade(id, {
+    precio_salida: salida,
+    resultado,
+    pnl_usdt: pnl,
+    pnl_percent: calc.pnl_percent,
+    r_multiple: calc.r_multiple,
+    comision_usdt: calc.comision_usdt,
+    motivo_cierre: motivo_cierre || null,
+    sigue_plan: sigue_plan === undefined ? null : (sigue_plan ? 1 : 0),
+    fecha_hora_cierre: cierre.toISOString(),
+    duracion_minutos: Math.round(duracion * 10) / 10,
+  })
 }
 
 /**
@@ -87,7 +184,9 @@ function updateTrade(id, fields) {
 function getTrades(filtros = {}) {
   const db = getDB()
   
-  const { modo, limit = 100, offset = 0, resultado } = filtros
+  const { modo, resultado } = filtros || {}
+  const limit = Math.min(Math.max(parseInt(filtros?.limit, 10) || 100, 1), 5000)
+  const offset = Math.max(parseInt(filtros?.offset, 10) || 0, 0)
   
   let query = 'SELECT * FROM trades WHERE 1=1'
   const params = []
@@ -192,7 +291,115 @@ function getStats(modo = 'demo') {
     avgScoreGanadas: Math.round(scores.avgScoreGanadas * 10) / 10,
     avgScorePerdidas: Math.round(scores.avgScorePerdidas * 10) / 10,
     cierreConfirmadoWinrate: Math.round(cierreConfirmadoWinrate * 10) / 10,
-    sinCierreWinrate: Math.round(sinCierreWinrate * 10) / 10
+    sinCierreWinrate: Math.round(sinCierreWinrate * 10) / 10,
+    edge: getEdgeStats(modo)
+  }
+}
+
+// Intervalo de confianza de Wilson (95%) para el winrate: con pocos trades
+// el winrate "real" puede estar muy lejos del observado.
+function wilson(ganadas, n, z = 1.96) {
+  if (n === 0) return [0, 0]
+  const p = ganadas / n
+  const den = 1 + z * z / n
+  const centro = (p + z * z / (2 * n)) / den
+  const margen = (z * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))) / den
+  return [Math.max(0, centro - margen) * 100, Math.min(1, centro + margen) * 100]
+}
+
+function resumenGrupo(trades) {
+  const n = trades.length
+  const conR = trades.filter(t => t.r_multiple != null)
+  const ganadas = trades.filter(t => t.resultado === 'ganada').length
+  const sumaR = conR.reduce((a, t) => a + t.r_multiple, 0)
+  return {
+    n,
+    winrate: n ? Math.round((ganadas / n) * 1000) / 10 : null,
+    expectativaR: conR.length ? Math.round((sumaR / conR.length) * 100) / 100 : null,
+  }
+}
+
+/**
+ * Métricas para saber si la estrategia tiene ventaja (edge) de verdad.
+ * El winrate solo no dice nada: un 60% de aciertos con ganancias chicas y
+ * pérdidas grandes pierde plata. Lo que importa es la expectativa por trade.
+ */
+function getEdgeStats(modo = 'demo') {
+  const db = getDB()
+  const cerrados = db.prepare(`
+    SELECT * FROM trades
+    WHERE modo = ? AND resultado IN ('ganada', 'perdida', 'breakeven')
+    ORDER BY COALESCE(fecha_hora_cierre, fecha_hora) ASC
+  `).all(modo)
+
+  const n = cerrados.length
+  const ganadas = cerrados.filter(t => t.resultado === 'ganada')
+  const perdidas = cerrados.filter(t => t.resultado === 'perdida')
+  const conPnl = cerrados.filter(t => t.pnl_usdt != null)
+  const conR = cerrados.filter(t => t.r_multiple != null)
+
+  const sum = (arr, k) => arr.reduce((a, t) => a + (t[k] || 0), 0)
+  const brutoGanado = sum(conPnl.filter(t => t.pnl_usdt > 0), 'pnl_usdt')
+  const brutoPerdido = Math.abs(sum(conPnl.filter(t => t.pnl_usdt < 0), 'pnl_usdt'))
+  const promGanancia = ganadas.length ? sum(ganadas, 'pnl_usdt') / ganadas.length : 0
+  const promPerdida = perdidas.length ? Math.abs(sum(perdidas, 'pnl_usdt')) / perdidas.length : 0
+
+  // R se guarda neto de comisiones cuando se conoce el margen
+  // Curva de capital, drawdown máximo y racha perdedora
+  let equity = 0, pico = 0, maxDD = 0, racha = 0, peorRacha = 0
+  for (const t of conPnl) {
+    equity += t.pnl_usdt
+    pico = Math.max(pico, equity)
+    maxDD = Math.max(maxDD, pico - equity)
+  }
+  for (const t of cerrados) {
+    racha = t.resultado === 'perdida' ? racha + 1 : 0
+    peorRacha = Math.max(peorRacha, racha)
+  }
+
+  const decididos = ganadas.length + perdidas.length
+  const [icMin, icMax] = wilson(ganadas.length, decididos)
+  const winrateBreakeven = promGanancia + promPerdida > 0
+    ? (promPerdida / (promGanancia + promPerdida)) * 100
+    : null
+
+  const agrupar = (fn) => {
+    const grupos = {}
+    for (const t of cerrados) {
+      const k = fn(t)
+      if (k == null) continue
+      ;(grupos[k] = grupos[k] || []).push(t)
+    }
+    return Object.fromEntries(Object.entries(grupos).map(([k, v]) => [k, resumenGrupo(v)]))
+  }
+
+  const r2 = (x) => (x == null ? null : Math.round(x * 100) / 100)
+  const expectativaR = conR.length ? sum(conR, 'r_multiple') / conR.length : null
+
+  let veredicto
+  if (n < 30) veredicto = `Muestra chica (${n}/30 trades): todavía no se puede saber si hay ventaja.`
+  else if (expectativaR != null && expectativaR > 0 && icMin > (winrateBreakeven ?? 100)) veredicto = 'Hay señales de ventaja: el winrate mínimo probable supera el necesario para no perder.'
+  else if (expectativaR != null && expectativaR <= 0) veredicto = 'Sin ventaja: la expectativa por trade es cero o negativa. No pasar a real.'
+  else veredicto = 'Resultado positivo pero dentro del margen de suerte. Seguir en demo y juntar más trades.'
+
+  return {
+    n,
+    expectativaR: r2(expectativaR),
+    expectativaUSDT: conPnl.length ? r2(sum(conPnl, 'pnl_usdt') / conPnl.length) : null,
+    profitFactor: brutoPerdido > 0 ? r2(brutoGanado / brutoPerdido) : null,
+    promGanancia: r2(promGanancia),
+    promPerdida: r2(promPerdida),
+    winrateBreakeven: winrateBreakeven == null ? null : Math.round(winrateBreakeven * 10) / 10,
+    winrateIC95: [Math.round(icMin * 10) / 10, Math.round(icMax * 10) / 10],
+    maxDrawdownUSDT: r2(maxDD),
+    peorRachaPerdedora: peorRacha,
+    comisionesUSDT: r2(sum(cerrados, 'comision_usdt')),
+    porPlan: agrupar(t => (t.sigue_plan == null ? null : t.sigue_plan ? 'siguio_plan' : 'fuera_de_plan')),
+    porCierreConfirmado: agrupar(t => (t.cierre_confirmado_ema12 ? 'espero_cierre' : 'se_adelanto')),
+    porVeto: agrupar(t => (t.fundamental_veto ? 'con_veto' : 'sin_veto')),
+    porDireccion: agrupar(t => t.direccion),
+    porScore: agrupar(t => (t.score_confluencia == null ? null : t.score_confluencia >= 75 ? 'HOT' : t.score_confluencia >= 50 ? 'WARM' : 'COLD')),
+    veredicto,
   }
 }
 
@@ -237,8 +444,11 @@ function updatePeso(filtro, nuevoPeso) {
 module.exports = {
   saveTrade,
   updateTrade,
+  closeTrade,
+  calcularCierre,
   getTrades,
   getStats,
+  getEdgeStats,
   getOpenTrade,
   getPesos,
   updatePeso

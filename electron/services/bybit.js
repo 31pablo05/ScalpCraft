@@ -6,21 +6,28 @@ let ws = null;
 let klines5m = [];
 let klines30m = [];
 let newCandleCallbacks = [];
+let tickCallbacks = [];
 let reconnectAttempts = 0;
 let reconnectTimer = null;
 let heartbeatInterval = null;
-const MAX_RECONNECT_ATTEMPTS = 10;
+let stopped = false;
+let lastTickSent = 0;
+// Con 200 velas la SMA 200 tenía UN solo valor: no se podía dibujar ni ver su pendiente.
+// Bybit permite hasta 1000 velas por pedido.
+const MAX_VELAS = 1000;
 const RECONNECT_DELAY = 5000;
+const MAX_RECONNECT_DELAY = 60000;
 const HEARTBEAT_INTERVAL = 20000;
+const TICK_THROTTLE_MS = 1000;
 
 /**
  * Fetch de velas históricas via REST (usando https nativo)
  */
-function fetchKlines(interval, limit = 200) {
+function fetchKlines(interval, limit = MAX_VELAS) {
   return new Promise((resolve, reject) => {
     const url = `https://api.bybit.com/v5/market/kline?category=linear&symbol=BTCUSDT&interval=${interval}&limit=${limit}`;
     
-    https.get(url, (res) => {
+    const req = https.get(url, { timeout: 15000 }, (res) => {
       let data = '';
       
       res.on('data', (chunk) => {
@@ -51,10 +58,58 @@ function fetchKlines(interval, limit = 200) {
           reject(err);
         }
       });
-    }).on('error', (err) => {
-      reject(err);
     });
+    req.on('timeout', () => req.destroy(new Error('Timeout pidiendo velas a Bybit')));
+    req.on('error', reject);
   });
+}
+
+/**
+ * Agrega o reemplaza una vela (por timestamp) y recorta el buffer.
+ * Evita velas duplicadas si Bybit reenvía la misma vela confirmada.
+ */
+function upsertCandle(arr, candle) {
+  const last = arr[arr.length - 1];
+  if (last && last.time === candle.time) {
+    arr[arr.length - 1] = candle;
+  } else if (!last || candle.time > last.time) {
+    arr.push(candle);
+    if (arr.length > MAX_VELAS) arr.shift();
+  } else {
+    // Vela más vieja que la última (ej. backfill que llega después de una vela en vivo):
+    // se inserta en su lugar por timestamp para no dejar huecos en los indicadores.
+    let i = arr.length - 1;
+    while (i >= 0 && arr[i].time > candle.time) i--;
+    if (i >= 0 && arr[i].time === candle.time) arr[i] = candle;
+    else arr.splice(i + 1, 0, candle);
+    if (arr.length > MAX_VELAS) arr.shift();
+  }
+}
+
+function parseWsCandle(c) {
+  return {
+    time: parseInt(c.start) / 1000,
+    open: parseFloat(c.open),
+    high: parseFloat(c.high),
+    low: parseFloat(c.low),
+    close: parseFloat(c.close),
+    volume: parseFloat(c.volume)
+  };
+}
+
+/**
+ * Al reconectar puede haber velas perdidas: se rellenan por REST.
+ */
+async function backfill() {
+  try {
+    const [v5, v30] = await Promise.all([fetchKlines('5', 200), fetchKlines('30', 50)]);
+    // La última vela del REST todavía está abierta: no la usamos para indicadores
+    v5.slice(0, -1).forEach(c => upsertCandle(klines5m, c));
+    v30.slice(0, -1).forEach(c => upsertCandle(klines30m, c));
+    console.log('[Bybit] Backfill OK tras reconexión');
+  } catch (err) {
+    console.error('[Bybit] Error en backfill:', err.message);
+  }
 }
 
 /**
@@ -71,15 +126,12 @@ function connectWebSocket() {
   
   ws.on('open', () => {
     console.log('[Bybit] WebSocket conectado');
+    if (reconnectAttempts > 0) backfill();
     reconnectAttempts = 0; // resetear contador al conectar exitosamente
-    
-    // Suscribirse a velas de 5 minutos
-    const subscribeMsg = {
-      op: 'subscribe',
-      args: ['kline.5.BTCUSDT']
-    };
-    ws.send(JSON.stringify(subscribeMsg));
-    console.log('[Bybit] Suscrito a kline.5.BTCUSDT');
+
+    // 5m para entradas + 30m para el sesgo (antes el 30m nunca se actualizaba)
+    ws.send(JSON.stringify({ op: 'subscribe', args: ['kline.5.BTCUSDT', 'kline.30.BTCUSDT'] }));
+    console.log('[Bybit] Suscrito a kline.5 y kline.30 BTCUSDT');
     
     // Iniciar heartbeat
     startHeartbeat();
@@ -97,40 +149,32 @@ function connectWebSocket() {
       // Procesar velas
       if (msg.topic && msg.topic.startsWith('kline') && msg.data && msg.data.length > 0) {
         const candleData = msg.data[0];
-        
-        // Solo procesar velas confirmadas (cerradas)
+        const candle = parseWsCandle(candleData);
+
+        if (msg.topic === 'kline.30.BTCUSDT') {
+          if (candleData.confirm === true) upsertCandle(klines30m, candle);
+          return;
+        }
+
         if (candleData.confirm === true) {
-          const newCandle = {
-            time: parseInt(candleData.start) / 1000, // convertir ms a segundos
-            open: parseFloat(candleData.open),
-            high: parseFloat(candleData.high),
-            low: parseFloat(candleData.low),
-            close: parseFloat(candleData.close),
-            volume: parseFloat(candleData.volume)
-          };
-          
-          // Agregar al array de 5m y mantener máximo 200 velas
-          klines5m.push(newCandle);
-          if (klines5m.length > 200) {
-            klines5m.shift(); // eliminar la primera (más antigua)
-          }
-          
-          console.log('[Bybit] Vela cerrada 5m:', {
-            time: newCandle.time,
-            open: newCandle.open,
-            high: newCandle.high,
-            low: newCandle.low,
-            close: newCandle.close
-          });
-          
-          // Notificar a todos los callbacks
+          // Solo las velas CERRADAS entran en los indicadores (regla del cierre confirmado)
+          upsertCandle(klines5m, candle);
           newCandleCallbacks.forEach(callback => {
             try {
-              callback(newCandle);
+              callback(candle);
             } catch (err) {
               console.error('[Bybit] Error en callback de vela nueva:', err);
             }
           });
+        } else {
+          // Vela en formación: solo para mostrar el precio en vivo (máx. 1 por segundo)
+          const now = Date.now();
+          if (now - lastTickSent >= TICK_THROTTLE_MS) {
+            lastTickSent = now;
+            tickCallbacks.forEach(cb => {
+              try { cb(candle); } catch (err) { console.error('[Bybit] Error en tick:', err); }
+            });
+          }
         }
       }
     } catch (err) {
@@ -154,22 +198,18 @@ function connectWebSocket() {
  * Intentar reconexión automática
  */
 function attemptReconnect() {
-  if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
-    console.error('[Bybit] Máximo de intentos de reconexión alcanzado');
-    return;
-  }
-  
-  if (reconnectTimer) {
-    return; // ya hay un intento programado
-  }
-  
+  // Antes se rendía a los 10 intentos y la app quedaba muerta hasta reiniciarla.
+  // Ahora reintenta siempre, con espera creciente (5s, 10s, 20s... máx. 60s).
+  if (stopped || reconnectTimer) return;
+
   reconnectAttempts++;
-  console.log(`[Bybit] Reconectando... intento ${reconnectAttempts}/${MAX_RECONNECT_ATTEMPTS}`);
-  
+  const delay = Math.min(RECONNECT_DELAY * 2 ** (reconnectAttempts - 1), MAX_RECONNECT_DELAY);
+  console.log(`[Bybit] Reconectando en ${delay / 1000}s (intento ${reconnectAttempts})`);
+
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
     connectWebSocket();
-  }, RECONNECT_DELAY);
+  }, delay);
 }
 
 /**
@@ -202,12 +242,15 @@ async function initBybit() {
   try {
     // Traer velas históricas de 5 minutos
     console.log('[Bybit] Trayendo velas históricas 5m...');
-    klines5m = await fetchKlines('5', 200);
+    stopped = false;
+    // La última vela del REST está en formación: se descarta para que los indicadores
+    // trabajen solo con velas cerradas (igual que el WebSocket).
+    klines5m = (await fetchKlines('5')).slice(0, -1);
     console.log(`[Bybit] ${klines5m.length} velas 5m cargadas OK`);
     
     // Traer velas históricas de 30 minutos
     console.log('[Bybit] Trayendo velas históricas 30m...');
-    klines30m = await fetchKlines('30', 200);
+    klines30m = (await fetchKlines('30')).slice(0, -1);
     console.log(`[Bybit] ${klines30m.length} velas 30m cargadas OK`);
     
     // Conectar WebSocket
@@ -243,10 +286,18 @@ function onNewCandle(callback) {
 }
 
 /**
+ * Registrar callback para el precio en vivo (vela en formación)
+ */
+function onTick(callback) {
+  if (typeof callback === 'function') tickCallbacks.push(callback);
+}
+
+/**
  * Detener el servicio
  */
 function stopBybit() {
   console.log('[Bybit] Deteniendo servicio...');
+  stopped = true;
   
   // Limpiar timers
   if (reconnectTimer) {
@@ -264,6 +315,7 @@ function stopBybit() {
   // Limpiar estado
   reconnectAttempts = 0;
   newCandleCallbacks = [];
+  tickCallbacks = [];
   
   console.log('[Bybit] Servicio detenido');
 }
@@ -279,6 +331,7 @@ module.exports = {
   initBybit,
   getKlines,
   onNewCandle,
+  onTick,
   stopBybit,
   isConnected
 };

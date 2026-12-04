@@ -3,15 +3,16 @@ const path = require('path')
 require('dotenv').config()
 
 const { initDB } = require('./services/db')
-const { initBybit, getKlines, onNewCandle, stopBybit, isConnected } = require('./services/bybit')
+const { initBybit, getKlines, onNewCandle, onTick, stopBybit, isConnected } = require('./services/bybit')
 const { calculateIndicators } = require('./services/indicators')
 const { evaluateSemaphore, setSRFilter, getSRFilter } = require('./services/semaphore')
-const { saveTrade, updateTrade, getTrades, getStats, getOpenTrade, getPesos, updatePeso } = require('./services/trades')
+const { saveTrade, updateTrade, closeTrade, getTrades, getStats, getOpenTrade, getPesos, updatePeso } = require('./services/trades')
 const { analyzeTrade, analyzeStats } = require('./services/claude')
 
 const isDev = !app.isPackaged
 let mainWindow = null
 let autoAnalysisEnabled = false
+let vetoActivo = false
 let lastAutoAnalysisTime = 0
 
 // Capturar errores no manejados
@@ -66,6 +67,7 @@ ipcMain.handle('ping', () => 'pong')
 
 ipcMain.handle('get-klines', async (event, interval) => {
   try {
+    if (interval !== '5' && interval !== '30') return { error: 'Intervalo no soportado' }
     return getKlines(interval)
   } catch (err) {
     console.error('[main] Error obteniendo klines:', err.message)
@@ -76,7 +78,7 @@ ipcMain.handle('get-klines', async (event, interval) => {
 ipcMain.handle('get-indicators', async () => {
   try {
     const klines5m = getKlines('5')
-    return calculateIndicators(klines5m)
+    return calculateIndicators(klines5m, getKlines('30'))
   } catch (err) {
     console.error('[main] Error calculando indicadores:', err.message)
     return null
@@ -86,7 +88,7 @@ ipcMain.handle('get-indicators', async () => {
 ipcMain.handle('get-market-status', async () => {
   try {
     const klines5m = getKlines('5')
-    const indicators = calculateIndicators(klines5m)
+    const indicators = calculateIndicators(klines5m, getKlines('30'))
     const last5 = klines5m.slice(-5) // últimas 5 velas
     
     return {
@@ -111,7 +113,7 @@ ipcMain.handle('get-market-status', async () => {
 ipcMain.handle('get-semaphore', async () => {
   try {
     const klines5m = getKlines('5')
-    const indicators = calculateIndicators(klines5m)
+    const indicators = calculateIndicators(klines5m, getKlines('30'))
     const semaphore = evaluateSemaphore(indicators)
     return semaphore
   } catch (err) {
@@ -149,7 +151,7 @@ ipcMain.handle('save-trade', async (event, tradeData) => {
     return { ok: true, id }
   } catch (err) {
     console.error('[main] Error guardando trade:', err.message)
-    return { error: err.message }
+    return { ok: false, error: err.message }
   }
 })
 
@@ -160,6 +162,15 @@ ipcMain.handle('update-trade', async (event, { id, fields }) => {
   } catch (err) {
     console.error('[main] Error actualizando trade:', err.message)
     return { error: err.message }
+  }
+})
+
+ipcMain.handle('close-trade', async (event, { id, datos }) => {
+  try {
+    return closeTrade(id, datos)
+  } catch (err) {
+    console.error('[main] Error cerrando trade:', err.message)
+    return { ok: false, error: err.message }
   }
 })
 
@@ -213,15 +224,21 @@ ipcMain.handle('analyze-trade', async (event, args) => {
   console.log('[main] Análisis de Claude solicitado')
   try {
     const klines5m = getKlines('5')
-    const indicators = calculateIndicators(klines5m)
+    const indicators = calculateIndicators(klines5m, getKlines('30'))
     const semaphore = evaluateSemaphore(indicators)
+    // La captura se toma acá (main process) en vez de aceptar una imagen arbitraria del renderer
+    let screenshotBase64 = null
+    if (args?.incluirCaptura && mainWindow && !mainWindow.isDestroyed()) {
+      const img = await mainWindow.webContents.capturePage()
+      screenshotBase64 = img.resize({ width: 1400 }).toPNG().toString('base64')
+    }
     const data = {
       indicators,
       semaphore,
       klines: klines5m.slice(-10),
-      screenshotBase64: args.screenshotBase64 || null,
-      modoOperacion: 'demo',
-      preguntaUsuario: args.preguntaUsuario || '',
+      screenshotBase64,
+      vetoActivo,
+      preguntaUsuario: typeof args?.preguntaUsuario === 'string' ? args.preguntaUsuario : '',
     }
     
     const resultado = await analyzeTrade(data)
@@ -251,8 +268,13 @@ ipcMain.handle('analyze-stats', async (event, args) => {
   }
 })
 
+ipcMain.handle('set-veto', async (event, activo) => {
+  vetoActivo = Boolean(activo)
+  return { ok: true }
+})
+
 ipcMain.handle('set-auto-analysis', async (event, enabled) => {
-  autoAnalysisEnabled = enabled
+  autoAnalysisEnabled = Boolean(enabled)
   console.log(`[main] Análisis automático ${enabled ? 'activado' : 'desactivado'}`)
   return { ok: true }
 })
@@ -278,9 +300,15 @@ app.whenReady().then(async () => {
     // No salir — la app puede correr sin datos de mercado temporalmente
   }
 
+  onTick((candle) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('price-tick', candle)
+    }
+  })
+
   onNewCandle(async (candle) => {
     const klines5m = getKlines('5')
-    const indicators = calculateIndicators(klines5m)
+    const indicators = calculateIndicators(klines5m, getKlines('30'))
     const semaphore = evaluateSemaphore(indicators)
     
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -292,7 +320,8 @@ app.whenReady().then(async () => {
       })
       
       // Análisis automático cuando está HOT
-      if (autoAnalysisEnabled && semaphore.alerta === 'HOT') {
+      // Con veto activo no se gasta API ni se tienta al trader
+      if (autoAnalysisEnabled && !vetoActivo && semaphore?.alerta === 'HOT') {
         const now = Date.now()
         const fiveMinutes = 5 * 60 * 1000
         
@@ -307,7 +336,7 @@ app.whenReady().then(async () => {
               semaphore,
               klines: klines5m.slice(-10),
               screenshotBase64: null,
-              modoOperacion: 'demo',
+              vetoActivo,
               preguntaUsuario: '',
             }
             
