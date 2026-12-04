@@ -6,7 +6,7 @@ const { initDB } = require('./services/db')
 const { initBybit, getKlines, onNewCandle, stopBybit, isConnected } = require('./services/bybit')
 const { calculateIndicators } = require('./services/indicators')
 const { evaluateSemaphore, setSRFilter, getSRFilter } = require('./services/semaphore')
-const { saveTrade, updateTrade, getTrades, getStats, getOpenTrade, getPesos, updatePeso } = require('./services/trades')
+const { saveTrade, updateTrade, closeTrade, getTrades, getStats, getOpenTrade, getPesos, updatePeso } = require('./services/trades')
 const { analyzeTrade, analyzeStats } = require('./services/claude')
 
 const isDev = !app.isPackaged
@@ -149,7 +149,7 @@ ipcMain.handle('save-trade', async (event, tradeData) => {
     return { ok: true, id }
   } catch (err) {
     console.error('[main] Error guardando trade:', err.message)
-    return { error: err.message }
+    return { ok: false, error: err.message }
   }
 })
 
@@ -160,6 +160,15 @@ ipcMain.handle('update-trade', async (event, { id, fields }) => {
   } catch (err) {
     console.error('[main] Error actualizando trade:', err.message)
     return { error: err.message }
+  }
+})
+
+ipcMain.handle('close-trade', async (event, { id, datos }) => {
+  try {
+    return closeTrade(id, datos)
+  } catch (err) {
+    console.error('[main] Error cerrando trade:', err.message)
+    return { ok: false, error: err.message }
   }
 })
 

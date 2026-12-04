@@ -360,11 +360,11 @@ export default function Stats({ visible }) {
                         </div>
                         <div>
                           <span className="text-slate-500">ADX:</span>
-                          <span className="text-slate-300 ml-2">{trade.adx_entrada?.toFixed(1) || '—'}</span>
+                          <span className="text-slate-300 ml-2">{(trade.adx_valor ?? trade.adx_entrada)?.toFixed(1) || '—'}</span>
                         </div>
                         <div>
                           <span className="text-slate-500">RSI:</span>
-                          <span className="text-slate-300 ml-2">{trade.rsi_entrada?.toFixed(1) || '—'}</span>
+                          <span className="text-slate-300 ml-2">{(trade.rsi_valor ?? trade.rsi_entrada)?.toFixed(1) || '—'}</span>
                         </div>
                       </div>
 

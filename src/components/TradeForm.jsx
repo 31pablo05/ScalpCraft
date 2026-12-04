@@ -1,213 +1,213 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 
-export default function TradeForm({ indicators, semaphore, onTradeSaved }) {
+// Comisión taker de Bybit (0.055% por lado sobre el nocional). Igual que en trades.js.
+const COMISION_TAKER = 0.00055
+
+const FORM_INICIAL = {
+  direccion: 'long',
+  estrategia: 'tendencia_cruce',
+  timeframe_entrada: '5m',
+  timeframe_sesgo: '30m',
+  precio_entrada: '',
+  stop_loss: '',
+  take_profit: '',
+  apalancamiento: 20,
+  monto_usdt: '',
+  cierre_confirmado_ema12: false,
+  notas: '',
+}
+
+const num = (v) => {
+  const n = parseFloat(v)
+  return Number.isFinite(n) ? n : null
+}
+
+// Riesgo de la operación en USDT si toca el stop (incluye comisiones de entrada y salida)
+function calcularRiesgo({ direccion, precio_entrada, stop_loss, take_profit, apalancamiento, monto_usdt }) {
+  const entrada = num(precio_entrada)
+  const stop = num(stop_loss)
+  const target = num(take_profit)
+  const margen = num(monto_usdt)
+  const lev = num(apalancamiento) || 1
+  if (!entrada || !stop) return null
+
+  const signo = direccion === 'short' ? -1 : 1
+  const riesgoPrecio = (entrada - stop) * signo // > 0 si el stop está del lado correcto
+  if (riesgoPrecio <= 0) return { stopInvalido: true }
+
+  const ratio = target ? ((target - entrada) * signo) / riesgoPrecio : null
+  const distanciaStopPct = (riesgoPrecio / entrada) * 100
+  const out = { ratio, distanciaStopPct, perdidaMargenPct: distanciaStopPct * lev }
+
+  if (margen) {
+    const nocional = margen * lev
+    const comision = nocional * COMISION_TAKER * 2
+    out.nocional = nocional
+    out.comision = comision
+    out.perdidaUSDT = nocional * (riesgoPrecio / entrada) + comision
+    if (target) out.gananciaUSDT = nocional * (((target - entrada) * signo) / entrada) - comision
+    // Cuánto del riesgo se come la comisión: si es alto, el 2:1 real es mucho menor
+    out.comisionEnR = comision / (nocional * (riesgoPrecio / entrada))
+  }
+  return out
+}
+
+function resumirSemaforo(semaphore) {
+  if (!semaphore?.filtros) return null
+  return Object.fromEntries(
+    Object.entries(semaphore.filtros).map(([k, f]) => [k, f.estado])
+  )
+}
+
+export default function TradeForm({ indicators, semaphore, vetoActivo = false, onTradeSaved }) {
   const [openTrade, setOpenTrade] = useState(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
+  const [error, setError] = useState(null)
   const [showCloseModal, setShowCloseModal] = useState(false)
-  const [closeResult, setCloseResult] = useState(null)
+  const [formData, setFormData] = useState(FORM_INICIAL)
+  const [closeData, setCloseData] = useState({ precio_salida: '', pnl_usdt: '', motivo: 'target', sigue_plan: true, notas: '' })
+  const prellenado = useRef(false)
 
-  // Estado del formulario de entrada
-  const [formData, setFormData] = useState({
-    direccion: 'long',
-    estrategia: 'Tendencia + Cruce',
-    timeframe_entrada: '5m',
-    timeframe_sesgo: '30m',
-    precio_entrada: '',
-    stop_loss: '',
-    take_profit: '',
-    apalancamiento: 20,
-    monto_usdt: '',
-    notas: ''
-  })
-
-  // Estado del formulario de cierre
-  const [closeData, setCloseData] = useState({
-    pnl_usdt: '',
-    notas: ''
-  })
-
-  // Cargar trade abierto al montar
   useEffect(() => {
-    const loadOpenTrade = async () => {
-      try {
-        const trade = await window.electronAPI.getOpenTrade()
-        setOpenTrade(trade)
-        setLoading(false)
-      } catch (err) {
-        console.error('[TradeForm] Error cargando trade abierto:', err)
-        setLoading(false)
-      }
-    }
-
-    loadOpenTrade()
+    window.electronAPI.getOpenTrade()
+      .then(setOpenTrade)
+      .catch(err => console.error('[TradeForm] Error cargando trade abierto:', err))
+      .finally(() => setLoading(false))
   }, [])
 
-  // Pre-rellenar formulario con datos actuales
+  // Pre-rellenar UNA sola vez (antes se pisaba lo que escribías en cada vela nueva)
   useEffect(() => {
-    if (!openTrade && indicators) {
-      setFormData(prev => ({
-        ...prev,
-        direccion: indicators.sesgoBias === 'long' ? 'long' : 
-                   indicators.sesgoBias === 'short' ? 'short' : 'long',
-        precio_entrada: indicators.lastClose?.toFixed(2) || ''
-      }))
-    }
+    if (openTrade || !indicators || prellenado.current) return
+    prellenado.current = true
+    setFormData(prev => ({
+      ...prev,
+      direccion: indicators.sesgoBias === 'short' ? 'short' : 'long',
+      precio_entrada: prev.precio_entrada || indicators.lastClose?.toFixed(1) || '',
+    }))
   }, [indicators, openTrade])
 
-  // Calcular ratio R/B
-  const calculateRatio = () => {
-    const entrada = parseFloat(formData.precio_entrada)
-    const stop = parseFloat(formData.stop_loss)
-    const target = parseFloat(formData.take_profit)
-
-    if (!entrada || !stop || !target) return null
-
-    let ratio
-    if (formData.direccion === 'long') {
-      const riesgo = entrada - stop
-      const beneficio = target - entrada
-      ratio = riesgo > 0 ? beneficio / riesgo : 0
-    } else {
-      const riesgo = stop - entrada
-      const beneficio = entrada - target
-      ratio = riesgo > 0 ? beneficio / riesgo : 0
-    }
-
-    return ratio
-  }
-
-  // Sugerir take profit automáticamente
-  const suggestTakeProfit = () => {
-    const entrada = parseFloat(formData.precio_entrada)
-    const stop = parseFloat(formData.stop_loss)
-
-    if (!entrada || !stop) return
-
-    let suggestedTP
-    if (formData.direccion === 'long') {
-      const riesgo = entrada - stop
-      suggestedTP = entrada + (riesgo * 2)
-    } else {
-      const riesgo = stop - entrada
-      suggestedTP = entrada - (riesgo * 2)
-    }
-
-    setFormData(prev => ({ ...prev, take_profit: suggestedTP.toFixed(2) }))
-  }
-
-  // Calcular PnL estimado del trade abierto
-  const calculateEstimatedPnL = () => {
-    if (!openTrade || !indicators?.lastClose) return 0
-
-    const precioActual = indicators.lastClose
-    const precioEntrada = openTrade.precio_entrada
-    const apalancamiento = openTrade.apalancamiento || 1
-
-    let pnl
-    if (openTrade.direccion === 'long') {
-      pnl = (precioActual - precioEntrada) / precioEntrada * 100 * apalancamiento
-    } else {
-      pnl = (precioEntrada - precioActual) / precioEntrada * 100 * apalancamiento
-    }
-
-    return pnl
-  }
-
-  // Manejar cambios en el formulario
   const handleChange = (field, value) => {
+    setError(null)
     setFormData(prev => ({ ...prev, [field]: value }))
   }
 
-  // Guardar nueva entrada
-  const handleSaveEntry = async () => {
-    if (!formData.precio_entrada || !formData.stop_loss) return
+  const sugerirTarget = (datos = formData) => {
+    const entrada = num(datos.precio_entrada)
+    const stop = num(datos.stop_loss)
+    if (!entrada || !stop) return
+    const tp = entrada + (entrada - stop) * 2
+    setFormData(prev => ({ ...prev, take_profit: tp.toFixed(1) }))
+  }
 
+  const usarPrecioActual = () => {
+    if (indicators?.lastClose) handleChange('precio_entrada', indicators.lastClose.toFixed(1))
+  }
+
+  const riesgo = calcularRiesgo(formData)
+
+  const handleSaveEntry = async () => {
+    if (riesgo?.stopInvalido) {
+      setError('El stop está del lado equivocado de la entrada.')
+      return
+    }
     setSaving(true)
+    setError(null)
     try {
       const tradeData = {
         modo: 'demo',
+        estrategia: formData.estrategia,
         direccion: formData.direccion,
-        precio_entrada: parseFloat(formData.precio_entrada),
-        stop_loss: parseFloat(formData.stop_loss),
-        take_profit: formData.take_profit ? parseFloat(formData.take_profit) : null,
-        resultado: 'abierta',
-        score_confluencia: semaphore?.score || null,
-        filtros_verdes: semaphore?.verdeCount || null,
-        cierre_confirmado_ema12: indicators?.candleVsEma12 !== 'none' ? 1 : 0,
-        notas: formData.notas || null
+        timeframe_entrada: formData.timeframe_entrada,
+        timeframe_sesgo: formData.timeframe_sesgo,
+        precio_entrada: num(formData.precio_entrada),
+        stop_loss: num(formData.stop_loss),
+        take_profit: num(formData.take_profit),
+        ratio_rb: riesgo?.ratio != null ? Math.round(riesgo.ratio * 100) / 100 : null,
+        apalancamiento: parseInt(formData.apalancamiento, 10) || null,
+        monto_usdt: num(formData.monto_usdt),
+        // Foto del contexto al entrar: es lo que después permite medir qué confluencias ganan
+        score_confluencia: semaphore?.score ?? null,
+        filtros_verdes: semaphore?.verdeCount ?? null,
+        estado_semaforos: resumirSemaforo(semaphore),
+        sesgo_ema200: indicators?.sesgoBias
+          ? (indicators.sesgoBias === 'neutral' ? 'neutro'
+            : indicators.sesgoBias === formData.direccion ? 'a_favor' : 'en_contra')
+          : null,
+        adx_valor: indicators?.adx ?? null,
+        rsi_valor: indicators?.rsi ?? null,
+        rsi_en_extremo: indicators?.rsi != null ? (indicators.rsi >= 75 || indicators.rsi <= 25 ? 1 : 0) : null,
+        // Lo marca VOS: ¿esperaste el cierre de la vela o te adelantaste?
+        cierre_confirmado_ema12: formData.cierre_confirmado_ema12 ? 1 : 0,
+        fundamental_veto: vetoActivo ? 1 : 0,
+        notas: formData.notas || null,
       }
 
       const result = await window.electronAPI.saveTrade(tradeData)
-      
-      if (result.ok) {
-        // Limpiar formulario
-        setFormData({
-          direccion: 'long',
-          estrategia: 'Tendencia + Cruce',
-          timeframe_entrada: '5m',
-          timeframe_sesgo: '30m',
-          precio_entrada: '',
-          stop_loss: '',
-          take_profit: '',
-          apalancamiento: 20,
-          monto_usdt: '',
-          notas: ''
-        })
+      if (!result?.ok) throw new Error(result?.error || 'No se pudo guardar')
 
-        // Recargar trade abierto
-        const trade = await window.electronAPI.getOpenTrade()
-        setOpenTrade(trade)
-
-        if (onTradeSaved) onTradeSaved()
-      }
+      setFormData(FORM_INICIAL)
+      prellenado.current = false
+      setOpenTrade(await window.electronAPI.getOpenTrade())
+      onTradeSaved?.()
     } catch (err) {
       console.error('[TradeForm] Error guardando trade:', err)
+      setError(err.message)
     } finally {
       setSaving(false)
     }
   }
 
-  // Iniciar cierre de trade
-  const handleStartClose = (resultado) => {
-    setCloseResult(resultado)
-    const estimatedPnL = calculateEstimatedPnL()
-    setCloseData({
-      pnl_usdt: estimatedPnL.toFixed(2),
-      notas: ''
-    })
+  // ---- Trade abierto ----
+  const precioActual = indicators?.lastClose
+  const previewCierre = (() => {
+    if (!openTrade) return null
+    const salida = num(closeData.precio_salida) ?? precioActual
+    if (!salida) return null
+    const stop = openTrade.stop_loss ?? openTrade.precio_stop
+    const signo = openTrade.direccion === 'short' ? -1 : 1
+    const mov = (salida - openTrade.precio_entrada) * signo
+    const r = Math.abs(openTrade.precio_entrada - stop) > 0 ? mov / Math.abs(openTrade.precio_entrada - stop) : null
+    let pnl = null
+    if (openTrade.monto_usdt > 0) {
+      const nocional = openTrade.monto_usdt * (openTrade.apalancamiento || 1)
+      pnl = nocional * (mov / openTrade.precio_entrada) - nocional * COMISION_TAKER * 2
+    }
+    return { r, pnl }
+  })()
+
+  const abrirCierre = () => {
+    setCloseData({ precio_salida: precioActual?.toFixed(1) || '', pnl_usdt: '', motivo: 'target', sigue_plan: true, notas: '' })
+    setError(null)
     setShowCloseModal(true)
   }
 
-  // Confirmar cierre de trade
   const handleConfirmClose = async () => {
     if (!openTrade) return
-
     setSaving(true)
+    setError(null)
     try {
-      await window.electronAPI.updateTrade(openTrade.id, {
-        resultado: closeResult,
-        precio_salida: indicators?.lastClose || openTrade.precio_entrada,
-        pnl_usdt: parseFloat(closeData.pnl_usdt) || 0,
-        pnl_percent: parseFloat(closeData.pnl_usdt) || 0,
-        motivo_cierre: closeData.notas || null,
-        fecha_hora_cierre: new Date().toISOString()
+      const motivo = closeData.notas ? `${closeData.motivo}: ${closeData.notas}` : closeData.motivo
+      const res = await window.electronAPI.closeTrade(openTrade.id, {
+        precio_salida: num(closeData.precio_salida),
+        pnl_usdt: closeData.pnl_usdt === '' ? undefined : num(closeData.pnl_usdt),
+        motivo_cierre: motivo,
+        sigue_plan: closeData.sigue_plan,
       })
-
+      if (!res?.ok) throw new Error(res?.error || 'No se pudo cerrar')
       setOpenTrade(null)
       setShowCloseModal(false)
-      setCloseData({ pnl_usdt: '', notas: '' })
-      
-      if (onTradeSaved) onTradeSaved()
+      onTradeSaved?.()
     } catch (err) {
       console.error('[TradeForm] Error cerrando trade:', err)
+      setError(err.message)
     } finally {
       setSaving(false)
     }
   }
 
-  const ratio = calculateRatio()
-  const estimatedPnL = openTrade ? calculateEstimatedPnL() : 0
+  const inputCls = 'w-full px-2 py-1.5 bg-slate-800 border border-slate-700 rounded text-sm text-white focus:outline-none focus:border-emerald-500'
+  const fmt = (n, d = 2) => (n == null ? '—' : n.toFixed(d))
 
   if (loading) {
     return (
@@ -217,108 +217,105 @@ export default function TradeForm({ indicators, semaphore, onTradeSaved }) {
     )
   }
 
-  // Modo B - Trade abierto
   if (openTrade) {
+    const stop = openTrade.stop_loss ?? openTrade.precio_stop
+    const target = openTrade.take_profit ?? openTrade.precio_target
     return (
       <div className="bg-slate-900 rounded-lg border border-slate-800 p-3">
         <h3 className="text-xs uppercase tracking-wider text-slate-400 pb-2 mb-3 border-b border-slate-800">
           Operación Abierta
         </h3>
 
-        {/* Banner de operación abierta */}
         <div className="bg-amber-500/10 border border-amber-500/30 rounded-lg p-3 mb-3">
           <div className="flex items-center justify-between mb-2">
             <span className="text-amber-400 font-bold text-sm">
               ⚡ {openTrade.direccion?.toUpperCase()} ACTIVO
             </span>
-            <span className="text-slate-300 font-mono text-sm">
-              ${openTrade.precio_entrada?.toFixed(2)}
-            </span>
+            <span className="text-slate-300 font-mono text-sm">${fmt(openTrade.precio_entrada, 1)}</span>
           </div>
           <div className="grid grid-cols-2 gap-2 text-xs">
             <div>
               <span className="text-slate-500">Stop:</span>
-              <span className="text-red-400 ml-1 font-mono">${openTrade.stop_loss?.toFixed(2)}</span>
+              <span className="text-red-400 ml-1 font-mono">${fmt(stop, 1)}</span>
             </div>
             <div>
               <span className="text-slate-500">Target:</span>
-              <span className="text-emerald-400 ml-1 font-mono">${openTrade.take_profit?.toFixed(2)}</span>
+              <span className="text-emerald-400 ml-1 font-mono">${fmt(target, 1)}</span>
             </div>
           </div>
         </div>
 
-        {/* PnL estimado */}
-        <div className="mb-3 p-3 bg-slate-800/50 rounded-lg">
-          <div className="text-xs text-slate-400 mb-1">PnL Estimado</div>
-          <div className={`text-2xl font-bold font-mono ${estimatedPnL >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-            {estimatedPnL >= 0 ? '+' : ''}{estimatedPnL.toFixed(2)}%
+        <div className="mb-3 p-3 bg-slate-800/50 rounded-lg grid grid-cols-2 gap-2">
+          <div>
+            <div className="text-xs text-slate-400 mb-1">Ahora en R</div>
+            <div className={`text-xl font-bold font-mono ${(previewCierre?.r ?? 0) >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+              {previewCierre?.r != null ? `${previewCierre.r >= 0 ? '+' : ''}${previewCierre.r.toFixed(2)}R` : '—'}
+            </div>
+          </div>
+          <div>
+            <div className="text-xs text-slate-400 mb-1">PnL neto est.</div>
+            <div className={`text-xl font-bold font-mono ${(previewCierre?.pnl ?? 0) >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+              {previewCierre?.pnl != null ? `${previewCierre.pnl >= 0 ? '+' : ''}${previewCierre.pnl.toFixed(2)}` : '—'}
+            </div>
           </div>
         </div>
 
-        {/* Botones de cierre */}
         {!showCloseModal && (
-          <div className="grid grid-cols-3 gap-2">
-            <button
-              onClick={() => handleStartClose('ganada')}
-              className="py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-md text-sm font-medium transition-colors"
-            >
-              ✅ Ganada
-            </button>
-            <button
-              onClick={() => handleStartClose('perdida')}
-              className="py-2 bg-red-600 hover:bg-red-700 text-white rounded-md text-sm font-medium transition-colors"
-            >
-              ❌ Perdida
-            </button>
-            <button
-              onClick={() => handleStartClose('breakeven')}
-              className="py-2 bg-slate-600 hover:bg-slate-700 text-white rounded-md text-sm font-medium transition-colors"
-            >
-              ⚖️ BE
-            </button>
-          </div>
+          <button
+            onClick={abrirCierre}
+            className="w-full py-2 bg-slate-700 hover:bg-slate-600 text-white rounded-md text-sm font-medium transition-colors"
+          >
+            Cerrar operación
+          </button>
         )}
 
-        {/* Modal de confirmación de cierre */}
         {showCloseModal && (
-          <div className="mt-3 p-3 bg-slate-800 rounded-lg border border-slate-700">
-            <h4 className="text-sm text-slate-300 font-medium mb-3">
-              Cerrar como {closeResult?.toUpperCase()}
-            </h4>
-            <div className="space-y-2 mb-3">
+          <div className="mt-3 p-3 bg-slate-800 rounded-lg border border-slate-700 space-y-2">
+            <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="text-xs text-slate-400 block mb-1">PnL (USDT)</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={closeData.pnl_usdt}
-                  onChange={(e) => setCloseData(prev => ({ ...prev, pnl_usdt: e.target.value }))}
-                  className="w-full px-2 py-1.5 bg-slate-900 border border-slate-700 rounded text-sm text-white focus:outline-none focus:border-emerald-500"
-                />
+                <label className="text-xs text-slate-400 block mb-1">Precio de salida</label>
+                <input type="number" step="0.1" value={closeData.precio_salida}
+                  onChange={(e) => setCloseData(p => ({ ...p, precio_salida: e.target.value }))}
+                  className={inputCls} />
               </div>
               <div>
-                <label className="text-xs text-slate-400 block mb-1">Notas</label>
-                <textarea
-                  value={closeData.notas}
-                  onChange={(e) => setCloseData(prev => ({ ...prev, notas: e.target.value }))}
-                  className="w-full px-2 py-1.5 bg-slate-900 border border-slate-700 rounded text-sm text-white focus:outline-none focus:border-emerald-500"
-                  rows="2"
-                  placeholder="Motivo del cierre..."
-                />
+                <label className="text-xs text-slate-400 block mb-1">PnL real Bybit (opc.)</label>
+                <input type="number" step="0.01" value={closeData.pnl_usdt}
+                  onChange={(e) => setCloseData(p => ({ ...p, pnl_usdt: e.target.value }))}
+                  className={inputCls} placeholder="auto" />
               </div>
             </div>
+            <div>
+              <label className="text-xs text-slate-400 block mb-1">¿Por qué cerró?</label>
+              <select value={closeData.motivo}
+                onChange={(e) => setCloseData(p => ({ ...p, motivo: e.target.value }))}
+                className={inputCls}>
+                <option value="target">Tocó el target</option>
+                <option value="stop">Tocó el stop</option>
+                <option value="breakeven">Stop movido a breakeven</option>
+                <option value="manual_plan">Cierre manual según el plan</option>
+                <option value="manual_emocion">Cierre manual por miedo/ansiedad</option>
+              </select>
+            </div>
+            <label className="flex items-center gap-2 text-xs text-slate-300">
+              <input type="checkbox" checked={closeData.sigue_plan}
+                onChange={(e) => setCloseData(p => ({ ...p, sigue_plan: e.target.checked }))} />
+              Respeté todas las reglas en este trade
+            </label>
+            <textarea value={closeData.notas}
+              onChange={(e) => setCloseData(p => ({ ...p, notas: e.target.value }))}
+              className={inputCls} rows="2" placeholder="Notas (opcional)" />
+            <p className="text-[11px] text-slate-500">
+              El resultado (ganada / perdida / BE) se calcula solo con los números, comisiones incluidas.
+            </p>
+            {error && <p className="text-xs text-red-400">{error}</p>}
             <div className="flex gap-2">
-              <button
-                onClick={handleConfirmClose}
-                disabled={saving}
-                className="flex-1 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-sm font-medium transition-colors disabled:opacity-50"
-              >
-                {saving ? 'Cerrando...' : 'Confirmar'}
+              <button onClick={handleConfirmClose} disabled={saving}
+                className="flex-1 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-sm font-medium transition-colors disabled:opacity-50">
+                {saving ? 'Cerrando...' : 'Confirmar cierre'}
               </button>
-              <button
-                onClick={() => setShowCloseModal(false)}
-                className="px-3 py-1.5 text-slate-400 hover:text-slate-300 text-sm transition-colors"
-              >
+              <button onClick={() => setShowCloseModal(false)}
+                className="px-3 py-1.5 text-slate-400 hover:text-slate-300 text-sm transition-colors">
                 Cancelar
               </button>
             </div>
@@ -328,7 +325,7 @@ export default function TradeForm({ indicators, semaphore, onTradeSaved }) {
     )
   }
 
-  // Modo A - Sin trade abierto (formulario de entrada)
+  // ---- Formulario de entrada ----
   return (
     <div className="bg-slate-900 rounded-lg border border-slate-800 p-3">
       <h3 className="text-xs uppercase tracking-wider text-slate-400 pb-2 mb-3 border-b border-slate-800">
@@ -336,144 +333,122 @@ export default function TradeForm({ indicators, semaphore, onTradeSaved }) {
       </h3>
 
       <div className="space-y-3">
-        {/* Dirección */}
-        <div>
-          <label className="text-xs text-slate-400 block mb-1">Dirección</label>
-          <div className="flex gap-2">
-            <button
-              onClick={() => handleChange('direccion', 'long')}
+        <div className="flex gap-2">
+          {['long', 'short'].map(dir => (
+            <button key={dir} onClick={() => handleChange('direccion', dir)}
               className={`flex-1 py-1.5 rounded text-sm font-medium transition-colors ${
-                formData.direccion === 'long'
-                  ? 'bg-emerald-600 text-white'
+                formData.direccion === dir
+                  ? (dir === 'long' ? 'bg-emerald-600 text-white' : 'bg-red-600 text-white')
                   : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
-              }`}
-            >
-              LONG
+              }`}>
+              {dir.toUpperCase()}
             </button>
-            <button
-              onClick={() => handleChange('direccion', 'short')}
-              className={`flex-1 py-1.5 rounded text-sm font-medium transition-colors ${
-                formData.direccion === 'short'
-                  ? 'bg-red-600 text-white'
-                  : 'bg-slate-800 text-slate-400 hover:bg-slate-700'
-              }`}
-            >
-              SHORT
-            </button>
-          </div>
+          ))}
         </div>
 
-        {/* Precios */}
+        {indicators?.sesgoBias && indicators.sesgoBias !== 'neutral' && indicators.sesgoBias !== formData.direccion && (
+          <p className="text-xs text-amber-400">⚠ Vas en contra del sesgo ({indicators.sesgoBias.toUpperCase()}). La regla dice no operar.</p>
+        )}
+
+        <select value={formData.estrategia} onChange={(e) => handleChange('estrategia', e.target.value)} className={inputCls}>
+          <option value="tendencia_cruce">Estrategia 1 — Tendencia + cruce</option>
+          <option value="rebote_fib">Estrategia 2 — Rebote Fibonacci</option>
+        </select>
+
         <div className="grid grid-cols-2 gap-2">
           <div>
-            <label className="text-xs text-slate-400 block mb-1">Entrada</label>
-            <input
-              type="number"
-              step="0.01"
-              value={formData.precio_entrada}
-              onChange={(e) => handleChange('precio_entrada', e.target.value)}
-              className="w-full px-2 py-1.5 bg-slate-800 border border-slate-700 rounded text-sm text-white focus:outline-none focus:border-emerald-500"
-              placeholder="Precio entrada"
-            />
+            <div className="flex items-center justify-between mb-1">
+              <label className="text-xs text-slate-400">Entrada</label>
+              <button onClick={usarPrecioActual} className="text-[11px] text-emerald-400 hover:text-emerald-300">actual</button>
+            </div>
+            <input type="number" step="0.1" value={formData.precio_entrada}
+              onChange={(e) => handleChange('precio_entrada', e.target.value)} className={inputCls} />
           </div>
           <div>
             <label className="text-xs text-slate-400 block mb-1">Stop Loss</label>
-            <input
-              type="number"
-              step="0.01"
-              value={formData.stop_loss}
+            <input type="number" step="0.1" value={formData.stop_loss}
               onChange={(e) => {
+                const next = { ...formData, stop_loss: e.target.value }
                 handleChange('stop_loss', e.target.value)
-                // Si hay entrada y stop pero no target, sugerir target
-                if (formData.precio_entrada && e.target.value && !formData.take_profit) {
-                  setTimeout(suggestTakeProfit, 100)
-                }
+                if (!formData.take_profit) sugerirTarget(next)
               }}
-              className="w-full px-2 py-1.5 bg-slate-800 border border-slate-700 rounded text-sm text-white focus:outline-none focus:border-emerald-500"
-              placeholder="Stop"
-            />
+              className={inputCls} />
           </div>
         </div>
 
         <div>
           <div className="flex items-center justify-between mb-1">
             <label className="text-xs text-slate-400">Take Profit</label>
-            <button
-              onClick={suggestTakeProfit}
-              className="text-xs text-emerald-400 hover:text-emerald-300"
-            >
-              Auto (2:1)
-            </button>
+            <button onClick={() => sugerirTarget()} className="text-xs text-emerald-400 hover:text-emerald-300">Auto (2:1)</button>
           </div>
-          <input
-            type="number"
-            step="0.01"
-            value={formData.take_profit}
-            onChange={(e) => handleChange('take_profit', e.target.value)}
-            className="w-full px-2 py-1.5 bg-slate-800 border border-slate-700 rounded text-sm text-white focus:outline-none focus:border-emerald-500"
-            placeholder="Target"
-          />
+          <input type="number" step="0.1" value={formData.take_profit}
+            onChange={(e) => handleChange('take_profit', e.target.value)} className={inputCls} />
         </div>
 
-        {/* Ratio R/B */}
-        {ratio !== null && (
-          <div className={`p-2 rounded-lg text-center ${
-            ratio >= 2 ? 'bg-emerald-500/10 border border-emerald-500/30' :
-            ratio >= 1 ? 'bg-amber-500/10 border border-amber-500/30' :
-            'bg-red-500/10 border border-red-500/30'
-          }`}>
-            <div className={`text-lg font-bold font-mono ${
-              ratio >= 2 ? 'text-emerald-400' :
-              ratio >= 1 ? 'text-amber-400' :
-              'text-red-400'
-            }`}>
-              Ratio {ratio.toFixed(1)}:1
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <label className="text-xs text-slate-400 block mb-1">Margen (USDT)</label>
+            <input type="number" step="1" value={formData.monto_usdt}
+              onChange={(e) => handleChange('monto_usdt', e.target.value)} className={inputCls} placeholder="ej. 10" />
+          </div>
+          <div>
+            <label className="text-xs text-slate-400 block mb-1">Apalancamiento</label>
+            <input type="number" step="1" min="1" max="100" value={formData.apalancamiento}
+              onChange={(e) => handleChange('apalancamiento', e.target.value)} className={inputCls} />
+          </div>
+        </div>
+
+        {riesgo?.stopInvalido && (
+          <p className="text-xs text-red-400">El stop está del lado equivocado de la entrada.</p>
+        )}
+
+        {riesgo && !riesgo.stopInvalido && (
+          <div className="p-2 rounded-lg bg-slate-800/60 border border-slate-700 text-xs space-y-1 font-mono">
+            {riesgo.ratio != null && (
+              <div className={riesgo.ratio >= 2 ? 'text-emerald-400' : riesgo.ratio >= 1 ? 'text-amber-400' : 'text-red-400'}>
+                Ratio bruto {riesgo.ratio.toFixed(2)}:1
+              </div>
+            )}
+            <div className="text-slate-400">
+              Stop a {riesgo.distanciaStopPct.toFixed(2)}% → {riesgo.perdidaMargenPct.toFixed(1)}% del margen
             </div>
-            <div className="text-xs text-slate-500">Riesgo / Beneficio</div>
+            {riesgo.perdidaUSDT != null && (
+              <>
+                <div className="text-red-400">Si toca el stop: −{riesgo.perdidaUSDT.toFixed(2)} USDT</div>
+                {riesgo.gananciaUSDT != null && (
+                  <div className="text-emerald-400">Si toca el target: +{riesgo.gananciaUSDT.toFixed(2)} USDT</div>
+                )}
+                <div className={riesgo.comisionEnR > 0.25 ? 'text-amber-400' : 'text-slate-500'}>
+                  Comisiones: {riesgo.comision.toFixed(2)} USDT ({(riesgo.comisionEnR * 100).toFixed(0)}% de tu riesgo)
+                </div>
+              </>
+            )}
           </div>
         )}
 
-        {/* Info del semáforo */}
-        <div className="p-2 bg-slate-800/50 rounded-lg">
-          <div className="grid grid-cols-2 gap-2 text-xs">
-            <div>
-              <span className="text-slate-500">Score:</span>
-              <span className="text-emerald-400 ml-1 font-mono">{semaphore?.score?.toFixed(1) || '—'}</span>
-            </div>
-            <div>
-              <span className="text-slate-500">Verdes:</span>
-              <span className="text-emerald-400 ml-1 font-mono">{semaphore?.verdeCount || 0}/6</span>
-            </div>
-            <div>
-              <span className="text-slate-500">ADX:</span>
-              <span className="text-slate-400 ml-1 font-mono">{indicators?.adx?.toFixed(1) || '—'}</span>
-            </div>
-            <div>
-              <span className="text-slate-500">RSI:</span>
-              <span className="text-slate-400 ml-1 font-mono">{indicators?.rsi?.toFixed(1) || '—'}</span>
-            </div>
-          </div>
+        <label className="flex items-center gap-2 text-xs text-slate-300">
+          <input type="checkbox" checked={formData.cierre_confirmado_ema12}
+            onChange={(e) => handleChange('cierre_confirmado_ema12', e.target.checked)} />
+          Esperé el cierre confirmado de la vela (regla EMA 12)
+        </label>
+
+        <div className="p-2 bg-slate-800/50 rounded-lg grid grid-cols-2 gap-2 text-xs">
+          <div><span className="text-slate-500">Score:</span><span className="text-emerald-400 ml-1 font-mono">{semaphore?.score?.toFixed(1) ?? '—'}</span></div>
+          <div><span className="text-slate-500">Verdes:</span><span className="text-emerald-400 ml-1 font-mono">{semaphore?.verdeCount ?? 0}/6</span></div>
+          <div><span className="text-slate-500">ADX:</span><span className="text-slate-400 ml-1 font-mono">{indicators?.adx?.toFixed(1) ?? '—'}</span></div>
+          <div><span className="text-slate-500">RSI:</span><span className="text-slate-400 ml-1 font-mono">{indicators?.rsi?.toFixed(1) ?? '—'}</span></div>
         </div>
 
-        {/* Notas */}
-        <div>
-          <label className="text-xs text-slate-400 block mb-1">Notas (opcional)</label>
-          <textarea
-            value={formData.notas}
-            onChange={(e) => handleChange('notas', e.target.value)}
-            className="w-full px-2 py-1.5 bg-slate-800 border border-slate-700 rounded text-sm text-white focus:outline-none focus:border-emerald-500"
-            rows="2"
-            placeholder="Razón de la entrada..."
-          />
-        </div>
+        <textarea value={formData.notas} onChange={(e) => handleChange('notas', e.target.value)}
+          className={inputCls} rows="2" placeholder="Razón de la entrada..." />
 
-        {/* Botón guardar */}
-        <button
-          onClick={handleSaveEntry}
-          disabled={!formData.precio_entrada || !formData.stop_loss || saving}
-          className="w-full py-2 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-700 disabled:text-slate-500 text-white rounded-md text-sm font-medium transition-colors"
-        >
-          {saving ? '✓ Registrando...' : '📝 Registrar entrada'}
+        {vetoActivo && <p className="text-xs text-amber-400">Hay veto activo: este trade queda marcado como “operado con veto”.</p>}
+        {error && <p className="text-xs text-red-400">{error}</p>}
+
+        <button onClick={handleSaveEntry}
+          disabled={!formData.precio_entrada || !formData.stop_loss || saving || riesgo?.stopInvalido}
+          className="w-full py-2 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-700 disabled:text-slate-500 text-white rounded-md text-sm font-medium transition-colors">
+          {saving ? 'Registrando...' : '📝 Registrar entrada'}
         </button>
       </div>
     </div>

@@ -62,6 +62,8 @@ function createTables() {
     );
   `)
 
+  migrateTrades()
+
   const { cnt } = db.prepare('SELECT COUNT(*) as cnt FROM config_pesos').get()
   if (cnt === 0) {
     const insert = db.prepare(
@@ -77,6 +79,34 @@ function createTables() {
     ].forEach(row => insert.run(...row))
     console.log('[DB] Pesos iniciales cargados.')
   }
+}
+
+// Columnas que el renderer y trades.js usan pero que no estaban en el CREATE TABLE
+// original. Sin ellas, saveTrade() fallaba con "table trades has no column named ...".
+// Se agregan con ALTER TABLE para no perder el historial de una DB ya creada.
+const EXTRA_TRADE_COLUMNS = {
+  precio_salida:     'REAL',
+  stop_loss:         'REAL',
+  take_profit:       'REAL',
+  pnl_percent:       'REAL',
+  r_multiple:        'REAL',    // resultado medido en "R" (múltiplos del riesgo inicial)
+  comision_usdt:     'REAL',
+  filtros_verdes:    'INTEGER',
+  motivo_cierre:     'TEXT',
+  duracion_minutos:  'REAL',
+  fecha_hora_cierre: 'TEXT',
+  sigue_plan:        'INTEGER', // 1 = respeté todas las reglas, 0 = me salí del plan
+}
+
+function migrateTrades() {
+  const existentes = new Set(db.prepare('PRAGMA table_info(trades)').all().map(c => c.name))
+  for (const [col, tipo] of Object.entries(EXTRA_TRADE_COLUMNS)) {
+    if (!existentes.has(col)) {
+      db.exec(`ALTER TABLE trades ADD COLUMN ${col} ${tipo}`)
+      console.log(`[DB] Migración: columna trades.${col} agregada`)
+    }
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_trades_modo_fecha ON trades (modo, fecha_hora)')
 }
 
 function getDB() {

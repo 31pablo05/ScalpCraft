@@ -346,6 +346,7 @@ export default function App() {
           <TradeForm
             indicators={indicators}
             semaphore={semaphore}
+            vetoActivo={vetoActivo}
             onTradeSaved={handleTradeSaved}
           />
 

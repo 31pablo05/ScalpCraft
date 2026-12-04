@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getSRFilter: () => ipcRenderer.invoke('get-sr-filter'),
   saveTrade: (data) => ipcRenderer.invoke('save-trade', data),
   updateTrade: (id, fields) => ipcRenderer.invoke('update-trade', { id, fields }),
+  closeTrade: (id, datos) => ipcRenderer.invoke('close-trade', { id, datos }),
   getTrades: (filtros) => ipcRenderer.invoke('get-trades', filtros),
   getStats: (modo) => ipcRenderer.invoke('get-stats', modo),
   getOpenTrade: () => ipcRenderer.invoke('get-open-trade'),
