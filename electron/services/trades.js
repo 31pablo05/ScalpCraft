@@ -142,9 +142,16 @@ function closeTrade(id, { precio_salida, pnl_usdt: pnlManual, motivo_cierre, sig
   if (!(salida > 0)) throw new Error('Precio de salida inválido')
 
   const calc = calcularCierre(trade, salida)
-  const pnl = pnlManual !== undefined && pnlManual !== null && pnlManual !== ''
-    ? Number(pnlManual)
-    : calc.pnl_usdt
+  const hayManual = pnlManual !== undefined && pnlManual !== null && pnlManual !== '' && Number.isFinite(Number(pnlManual))
+  const pnl = hayManual ? Number(pnlManual) : calc.pnl_usdt
+
+  // Si el PnL real de Bybit pisa al estimado, el R tiene que salir de ese PnL real
+  if (hayManual && trade.monto_usdt > 0) {
+    const stop = trade.stop_loss ?? trade.precio_stop
+    const riesgoUSDT = trade.monto_usdt * (trade.apalancamiento || 1) *
+      (Math.abs(trade.precio_entrada - stop) / trade.precio_entrada)
+    if (riesgoUSDT > 0) calc.r_multiple = Math.round((pnl / riesgoUSDT) * 100) / 100
+  }
 
   // El resultado sale de los números, no de un botón: evita registrar como
   // "ganada" algo que en realidad perdió por comisiones.
