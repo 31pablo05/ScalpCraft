@@ -39,8 +39,20 @@ export default function App() {
 
     loadInitialData()
 
+    // Estado de conexión: antes solo se actualizaba al cerrar una vela (cada 5 min),
+    // así que al abrir la app decía "Sin conexión" aunque estuviera todo bien.
+    let ultimoTick = 0
+    const offTick = window.electronAPI.onPriceTick(() => {
+      ultimoTick = Date.now()
+      setConnected(true)
+    })
+    window.electronAPI.getMarketStatus().then(s => setConnected(Boolean(s?.connected))).catch(() => {})
+    const vigilancia = window.setInterval(() => {
+      if (ultimoTick && Date.now() - ultimoTick > 15000) setConnected(false)
+    }, 5000)
+
     // Escuchar actualizaciones en vivo
-    window.electronAPI.onMarketUpdate((event, data) => {
+    const offMarket = window.electronAPI.onMarketUpdate((event, data) => {
       if (data) {
         setIndicators(data.indicators)
         setConnected(data.connected)
@@ -51,7 +63,7 @@ export default function App() {
     })
 
     // Escuchar análisis automático
-    window.electronAPI.onAutoAnalysis((event, resultado) => {
+    const offAuto = window.electronAPI.onAutoAnalysis((event, resultado) => {
       if (resultado && resultado.ok) {
         setAnalisis({ ...resultado, esAuto: true })
       }
@@ -65,8 +77,10 @@ export default function App() {
 
     // Cleanup
     return () => {
-      window.electronAPI.removeMarketUpdateListener()
-      window.electronAPI.removeAutoAnalysisListener()
+      offMarket()
+      offAuto()
+      offTick()
+      window.clearInterval(vigilancia)
       window.removeEventListener('resize', handleResize)
     }
   }, [])

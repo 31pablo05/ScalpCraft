@@ -222,64 +222,55 @@ export default function Chart({ interval = '5', height = 420 }) {
     // Cargar datos históricos
     loadHistoricalData()
 
-    // Registrar listener de actualizaciones en vivo
-    window.electronAPI.onMarketUpdate((event, data) => {
+    // Actualizaciones en vivo: los datos que llegan son de 5m, así que en la vista
+    // de 30m no se aplican (antes se mezclaban velas de 5m en el gráfico de 30m).
+    const esVivo = interval === '5'
+
+    const actualizarPrecio = (precio) => {
+      setCurrentPrice(prev => {
+        setPreviousPrice(prev)
+        return precio
+      })
+    }
+
+    const offTick = window.electronAPI.onPriceTick((event, candle) => {
+      setConnected(true)
+      if (!esVivo || !candle || !candleSeriesRef.current) return
+      candleSeriesRef.current.update(candle)
+      actualizarPrecio(candle.close)
+    })
+
+    const offMarket = window.electronAPI.onMarketUpdate((event, data) => {
       if (!data) return
-
       const { candle, indicators, connected: isConnected } = data
-
-      // Actualizar estado de conexión
       setConnected(isConnected !== undefined ? isConnected : true)
+      if (!esVivo || !candle) return
 
-      // Actualizar vela
-      if (candle && candleSeriesRef.current) {
-        const candlePoint = {
-          time: candle.time,
-          open: candle.open,
-          high: candle.high,
-          low: candle.low,
-          close: candle.close
-        }
-        candleSeriesRef.current.update(candlePoint)
-
-        // Actualizar precio
-        setPreviousPrice(currentPrice)
-        setCurrentPrice(candle.close)
+      if (candleSeriesRef.current) {
+        candleSeriesRef.current.update({
+          time: candle.time, open: candle.open, high: candle.high, low: candle.low, close: candle.close
+        })
+        actualizarPrecio(candle.close)
       }
 
-      // Actualizar EMAs desde los indicadores calculados en el backend
       if (indicators) {
         if (indicators.ema12 && ema12SeriesRef.current) {
-          ema12SeriesRef.current.update({
-            time: candle.time,
-            value: indicators.ema12
-          })
+          ema12SeriesRef.current.update({ time: candle.time, value: indicators.ema12 })
         }
         if (indicators.ema21 && ema21SeriesRef.current) {
-          ema21SeriesRef.current.update({
-            time: candle.time,
-            value: indicators.ema21
-          })
+          ema21SeriesRef.current.update({ time: candle.time, value: indicators.ema21 })
         }
         if (indicators.ema200 && ema200SeriesRef.current) {
-          ema200SeriesRef.current.update({
-            time: candle.time,
-            value: indicators.ema200
-          })
+          ema200SeriesRef.current.update({ time: candle.time, value: indicators.ema200 })
         }
-
-        // Actualizar valores de EMA mostrados
-        setEmaValues({
-          ema12: indicators.ema12,
-          ema21: indicators.ema21,
-          ema200: indicators.ema200
-        })
+        setEmaValues({ ema12: indicators.ema12, ema21: indicators.ema21, ema200: indicators.ema200 })
       }
     })
 
     // Cleanup
     return () => {
-      window.electronAPI.removeMarketUpdateListener()
+      offTick()
+      offMarket()
       if (resizeObserverRef.current) {
         resizeObserverRef.current.disconnect()
       }
@@ -287,7 +278,8 @@ export default function Chart({ interval = '5', height = 420 }) {
         chartRef.current.remove()
       }
     }
-  }, [interval, height])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [interval]) // el alto lo maneja el ResizeObserver: no hace falta recrear el gráfico
 
   // Formatear precio
   const formatPrice = (price) => {

@@ -11,204 +11,103 @@ const WEIGHTS = {
   estructura: 1.5
 }
 
+// Umbrales (ver PROYECTO-SCALPCRAFT.md, sección 2.8)
+const ADX_MIN = 20         // ADX > 20 = hay tendencia real
+const ADX_CASI = 17        // ADX subiendo hacia 20 = amarillo
+const RSI_EXTREMO = 75
+const RSI_CERCA = 70
+
+// IMPORTANTE: todos los filtros se evalúan A FAVOR de una dirección.
+// Antes cada filtro era independiente de la dirección: un cruce BAJISTA o un
+// DMI bajista ponían verde aunque el sesgo fuera LONG, y el score podía marcar
+// HOT con señales que se contradecían entre sí.
+
 /**
- * Evaluar Filtro 1: Sesgo EMA 200
+ * Filtro 1: Sesgo EMA 200 (filtro maestro, sale del 30m si hay datos)
  */
-function evaluateSesgoEMA200(indicators) {
-  const { sesgoBias, lastClose, ema200 } = indicators
-  
-  if (!sesgoBias || !lastClose || !ema200) {
-    return { estado: 'gris', label: 'Sin datos', valor: '—' }
-  }
+function evaluateSesgoEMA200(ind, dir) {
+  if (!ind.sesgoBias) return { estado: 'gris', label: 'Sin datos', valor: '—' }
+  if (!dir) return { estado: 'amarillo', label: `Neutro (${ind.sesgoTimeframe})`, valor: 'NEUTRO' }
 
-  // Calcular diferencia porcentual
-  const diff = Math.abs(lastClose - ema200)
-  const diffPercent = (diff / ema200) * 100
-
-  if (sesgoBias === 'neutral' || diffPercent < 0.1) {
-    return { 
-      estado: 'amarillo', 
-      label: 'Neutro', 
-      valor: 'NEUTRO' 
-    }
-  }
-
-  // Si hay un sesgo claro (>0.1%)
+  // 30m y 5m del mismo lado = alineados. Si el 5m todavía está del otro lado, amarillo.
+  const alineado = !ind.sesgo5m || ind.sesgo5m === dir
   return {
-    estado: 'verde',
-    label: sesgoBias === 'long' ? 'Alcista' : 'Bajista',
-    valor: sesgoBias === 'long' ? 'LONG' : 'SHORT'
+    estado: alineado ? 'verde' : 'amarillo',
+    label: `${dir === 'long' ? 'Alcista' : 'Bajista'} ${ind.sesgoTimeframe}${alineado ? '' : ' · 5m en contra'}`,
+    valor: dir === 'long' ? 'LONG' : 'SHORT'
   }
 }
 
 /**
- * Evaluar Filtro 2: Cruce EMA 12 / 21
+ * Filtro 2: Cruce EMA 12 / 21 a favor de la dirección
  */
-function evaluateCruceEMA(indicators) {
-  const { crossover, ema12, ema21, lastClose } = indicators
-  
-  if (!ema12 || !ema21 || !lastClose) {
-    return { estado: 'gris', label: 'Sin datos', valor: '—' }
-  }
+function evaluateCruceEMA(ind, dir) {
+  const { ema12, ema21, emaEstado, velasDesdeCruce, cruceReciente, convergiendo, lastClose } = ind
+  if (!ema12 || !ema21 || !dir) return { estado: 'gris', label: 'Sin dirección', valor: '—' }
 
-  // Si hubo cruce confirmado en la última vela
-  if (crossover === 'bull') {
-    return { estado: 'verde', label: 'Cruce alcista', valor: '↑ BULL' }
-  }
-  if (crossover === 'bear') {
-    return { estado: 'verde', label: 'Cruce bajista', valor: '↓ BEAR' }
-  }
+  const aFavor = (dir === 'long' && emaEstado === 'bull') || (dir === 'short' && emaEstado === 'bear')
+  const hace = velasDesdeCruce === null ? '' : ` (hace ${velasDesdeCruce} velas)`
 
-  // Calcular diferencia entre EMAs
-  const diff = Math.abs(ema12 - ema21)
-  const diffPercent = (diff / lastClose) * 100
+  if (aFavor && cruceReciente) return { estado: 'verde', label: `Cruce a favor${hace}`, valor: dir === 'long' ? '↑ BULL' : '↓ BEAR' }
+  if (aFavor) return { estado: 'amarillo', label: `A favor pero viejo${hace}`, valor: 'TARDE' }
 
-  // Si están muy juntas (<0.05%), cruce inminente
-  if (diffPercent < 0.05) {
-    return { 
-      estado: 'amarillo', 
-      label: 'Próximo a cruzar', 
-      valor: 'INMINENTE' 
-    }
-  }
-
-  // Si están separadas (>0.05%)
-  return { 
-    estado: 'rojo', 
-    label: 'Sin cruce', 
-    valor: 'SEPARADAS' 
-  }
+  // En contra: si se están juntando, el cruce a favor puede estar cerca
+  const diffPercent = (Math.abs(ema12 - ema21) / lastClose) * 100
+  if (convergiendo && diffPercent < 0.05) return { estado: 'amarillo', label: 'Cruce a favor inminente', valor: 'INMINENTE' }
+  return { estado: 'rojo', label: 'Medias en contra', valor: 'EN CONTRA' }
 }
 
 /**
- * Evaluar Filtro 3: DMI / ADX
+ * Filtro 3: DMI / ADX a favor de la dirección
  */
-function evaluateDMI_ADX(indicators) {
-  const { adx, pdi, mdi } = indicators
-  
-  if (adx === null || adx === undefined || pdi === null || mdi === null) {
-    return { estado: 'gris', label: 'Sin datos', valor: '—' }
-  }
+function evaluateDMI_ADX(ind, dir) {
+  const { adx, pdi, mdi } = ind
+  if (adx == null || pdi == null || mdi == null || !dir) return { estado: 'gris', label: 'Sin dirección', valor: '—' }
 
-  // Determinar dirección dominante
-  const isBullish = pdi > mdi
-  const direction = isBullish ? 'Bull' : 'Bear'
+  const diAFavor = dir === 'long' ? pdi > mdi : mdi > pdi
+  const fuerza = `ADX ${adx.toFixed(0)}`
 
-  // ADX fuerte (>=25) con DI en dirección correcta
-  if (adx >= 25) {
-    return { 
-      estado: 'verde', 
-      label: `Fuerte ${direction}`, 
-      valor: 'FUERTE' 
-    }
-  }
-
-  // ADX moderado (18-25)
-  if (adx >= 18) {
-    return { 
-      estado: 'amarillo', 
-      label: `Moderado ${direction}`, 
-      valor: 'MODERADO' 
-    }
-  }
-
-  // ADX débil (<18)
-  return { 
-    estado: 'rojo', 
-    label: 'Sin tendencia', 
-    valor: 'DÉBIL' 
-  }
+  if (!diAFavor) return { estado: 'rojo', label: `DI en contra · ${fuerza}`, valor: 'EN CONTRA' }
+  if (adx >= ADX_MIN) return { estado: 'verde', label: `DI a favor · ${fuerza}`, valor: 'FUERTE' }
+  if (adx >= ADX_CASI) return { estado: 'amarillo', label: `DI a favor · ${fuerza} subiendo`, valor: 'MODERADO' }
+  return { estado: 'rojo', label: `Sin tendencia · ${fuerza}`, valor: 'DÉBIL' }
 }
 
 /**
- * Evaluar Filtro 4: RSI 14
+ * Filtro 4: RSI 14 — solo importa el extremo del lado al que vas a entrar
  */
-function evaluateRSI(indicators) {
-  const { rsi } = indicators
-  
-  if (rsi === null || rsi === undefined) {
-    return { estado: 'gris', label: 'Sin datos', valor: '—' }
+function evaluateRSI(ind, dir) {
+  const { rsi } = ind
+  if (rsi == null) return { estado: 'gris', label: 'Sin datos', valor: '—' }
+  const v = rsi.toFixed(1)
+  // Distancia al extremo "peligroso" para esta dirección
+  const nivel = dir === 'short' ? 100 - rsi : rsi
+  if (!dir) {
+    if (rsi >= RSI_EXTREMO || rsi <= 100 - RSI_EXTREMO) return { estado: 'rojo', label: 'En extremo', valor: v }
+    return { estado: 'verde', label: 'Zona operativa', valor: v }
   }
-
-  // Zona extrema peligrosa
-  if (rsi >= 75) {
-    return { 
-      estado: 'rojo', 
-      label: 'Sobrecomprado', 
-      valor: `${rsi.toFixed(1)}` 
-    }
-  }
-  if (rsi <= 25) {
-    return { 
-      estado: 'rojo', 
-      label: 'Sobrevendido', 
-      valor: `${rsi.toFixed(1)}` 
-    }
-  }
-
-  // Zona de advertencia
-  if ((rsi >= 70 && rsi < 75) || (rsi > 25 && rsi <= 30)) {
-    return { 
-      estado: 'amarillo', 
-      label: 'Cerca de extremo', 
-      valor: `${rsi.toFixed(1)}` 
-    }
-  }
-
-  // Zona operativa (40-60 es ideal, pero 30-70 es aceptable)
-  return { 
-    estado: 'verde', 
-    label: 'Zona operativa', 
-    valor: `${rsi.toFixed(1)}` 
-  }
+  if (nivel >= RSI_EXTREMO) return { estado: 'rojo', label: dir === 'long' ? 'Sobrecomprado: tarde para long' : 'Sobrevendido: tarde para short', valor: v }
+  if (nivel >= RSI_CERCA) return { estado: 'amarillo', label: 'Cerca del extremo', valor: v }
+  return { estado: 'verde', label: 'Zona operativa', valor: v }
 }
 
 /**
- * Evaluar Filtro 5: Cierre vs EMA 12 ⭐ (regla estrella)
+ * Filtro 5: Cierre vs EMA 12 ⭐ — la última vela CERRADA cruzó la EMA 12 y cerró a favor
  */
-function evaluateCierreVsEMA12(indicators) {
-  const { candleVsEma12, lastClose, ema12 } = indicators
-  
-  if (!candleVsEma12 || !lastClose || !ema12) {
-    return { estado: 'gris', label: 'Sin datos', valor: '—' }
-  }
+function evaluateCierreVsEMA12(ind, dir) {
+  const { candleVsEma12, lastClose, ema12 } = ind
+  if (!lastClose || !ema12 || !dir) return { estado: 'gris', label: 'Sin dirección', valor: '—' }
 
-  // Vela confirmada que tocó y cerró arriba
-  if (candleVsEma12 === 'above') {
-    return { 
-      estado: 'verde', 
-      label: '✓ Tocó y cerró arriba', 
-      valor: '↑ LONG' 
-    }
+  const esperado = dir === 'long' ? 'above' : 'below'
+  if (candleVsEma12 === esperado) {
+    return { estado: 'verde', label: `✓ Cerró ${dir === 'long' ? 'arriba' : 'abajo'} de la EMA 12`, valor: dir === 'long' ? '↑ LONG' : '↓ SHORT' }
   }
-
-  // Vela confirmada que tocó y cerró abajo
-  if (candleVsEma12 === 'below') {
-    return { 
-      estado: 'verde', 
-      label: '✓ Tocó y cerró abajo', 
-      valor: '↓ SHORT' 
-    }
+  if (candleVsEma12 !== 'none') {
+    return { estado: 'rojo', label: 'Cerró del lado contrario', valor: 'EN CONTRA' }
   }
-
-  // Verificar si el precio actual está muy cerca de la EMA12 (cruzando ahora)
-  const diff = Math.abs(lastClose - ema12)
-  const diffPercent = (diff / ema12) * 100
-
-  if (diffPercent < 0.02) {
-    return { 
-      estado: 'amarillo', 
-      label: 'Cruzando EMA12 ahora', 
-      valor: 'TOUCH' 
-    }
-  }
-
-  // No hay contacto con EMA12
-  return { 
-    estado: 'rojo', 
-    label: 'No tocó EMA12', 
-    valor: 'NO TOUCH' 
-  }
+  const diffPercent = (Math.abs(lastClose - ema12) / ema12) * 100
+  if (diffPercent < 0.05) return { estado: 'amarillo', label: 'Precio pegado a la EMA 12', valor: 'TOUCH' }
+  return { estado: 'rojo', label: 'No tocó EMA 12', valor: 'NO TOUCH' }
 }
 
 /**
@@ -306,26 +205,35 @@ function evaluateSemaphore(indicators) {
 
   try {
     // Evaluar cada filtro
+    // La dirección sale del sesgo (filtro maestro). Sin sesgo claro no se opera.
+    const direccion = indicators.sesgoBias === 'long' || indicators.sesgoBias === 'short'
+      ? indicators.sesgoBias
+      : null
+
     const filtros = {
-      sesgo: evaluateSesgoEMA200(indicators),
-      cruce: evaluateCruceEMA(indicators),
-      dmi: evaluateDMI_ADX(indicators),
-      rsi: evaluateRSI(indicators),
-      cierre: evaluateCierreVsEMA12(indicators),
+      sesgo: evaluateSesgoEMA200(indicators, direccion),
+      cruce: evaluateCruceEMA(indicators, direccion),
+      dmi: evaluateDMI_ADX(indicators, direccion),
+      rsi: evaluateRSI(indicators, direccion),
+      cierre: evaluateCierreVsEMA12(indicators, direccion),
       estructura: evaluateEstructuraSR()
     }
 
-    // Calcular score
     const score = calculateScore(filtros)
 
-    // Determinar alerta
-    const alerta = getAlertLevel(score)
+    // HOT exige el filtro maestro en verde y la regla estrella (cierre EMA 12) en verde.
+    // Sin dirección nunca pasa de COLD.
+    let alerta = direccion ? getAlertLevel(score) : 'COLD'
+    if (alerta === 'HOT' && (filtros.sesgo.estado !== 'verde' || filtros.cierre.estado !== 'verde')) {
+      alerta = 'WARM'
+    }
 
     // Contar por color
     const counts = countByColor(filtros)
 
     return {
       filtros,
+      direccion,
       score,
       alerta,
       verdeCount: counts.verdeCount,
