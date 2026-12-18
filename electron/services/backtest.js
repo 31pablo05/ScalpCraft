@@ -32,7 +32,7 @@ const OPCIONES_DEFECTO = {
   ratio: 2,             // target = 2R
   modoStop: 'ema12',    // 'ema12': stop apenas más allá de la EMA 12 (regla de la estrategia) · 'vela': extremo de la vela
   bufferStopPct: 0.05,  // margen extra del stop, en % del precio
-  minStopPct: 0.08,     // stops más chicos se descartan: la comisión se come la R
+  minStopPct: 0.15,     // stops más chicos se descartan: con 0.08% un TP 2:1 deja solo ~0.26R neto
   maxStopPct: 0.8,      // stops más grandes se descartan: no es scalping
   maxVelas: 36,         // si en 3 horas no tocó nada, se cierra al precio de ese momento
   alertas: ['HOT', 'WARM'],

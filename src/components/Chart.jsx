@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { createChart, CandlestickSeries, LineSeries } from 'lightweight-charts'
+import { createChart, CandlestickSeries, LineSeries, createSeriesMarkers, LineStyle } from 'lightweight-charts'
 
-export default function Chart({ interval = '5', height = 420 }) {
+export default function Chart({ interval = '5', height = 420, asistente = null }) {
   const chartContainerRef = useRef(null)
   const chartRef = useRef(null)
   const candleSeriesRef = useRef(null)
@@ -9,6 +9,10 @@ export default function Chart({ interval = '5', height = 420 }) {
   const ema21SeriesRef = useRef(null)
   const ema200SeriesRef = useRef(null)
   const resizeObserverRef = useRef(null)
+  const markersRef = useRef(null)
+  const priceLinesRef = useRef([])
+  const preciosLineasRef = useRef([]) // para que la escala incluya stop y TP aunque estén lejos
+  const [mostrarSenales, setMostrarSenales] = useState(true)
 
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
@@ -179,8 +183,22 @@ export default function Chart({ interval = '5', height = 420 }) {
       downColor: '#ef4444',
       borderDownColor: '#ef4444',
       wickDownColor: '#ef4444',
+      autoscaleInfoProvider: (original) => {
+        const res = original()
+        const extra = preciosLineasRef.current
+        if (!res || !res.priceRange || !extra.length) return res
+        return {
+          ...res,
+          priceRange: {
+            minValue: Math.min(res.priceRange.minValue, ...extra),
+            maxValue: Math.max(res.priceRange.maxValue, ...extra),
+          },
+        }
+      },
     })
     candleSeriesRef.current = candleSeries
+    markersRef.current = createSeriesMarkers(candleSeries, [])
+    priceLinesRef.current = []
 
     // Crear series de EMAs
     const ema12Series = chart.addSeries(LineSeries, {
@@ -286,6 +304,79 @@ export default function Chart({ interval = '5', height = 420 }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [interval]) // el alto lo maneja el ResizeObserver: no hace falta recrear el gráfico
 
+  // ───── Líneas de entrada, stop y take profit ─────
+  // Punteadas = plan sugerido (ENTRAR). Sólidas = trade abierto.
+  useEffect(() => {
+    const serie = candleSeriesRef.current
+    if (!serie) return
+    priceLinesRef.current.forEach(l => { try { serie.removePriceLine(l) } catch { /* serie recreada */ } })
+    priceLinesRef.current = []
+    preciosLineasRef.current = []
+    const a = asistente
+    if (!a || !['ENTRAR', 'EN_OPERACION', 'SALIR'].includes(a.accion)) return
+    const estilo = a.accion === 'ENTRAR' ? LineStyle.Dashed : LineStyle.Solid
+    const lineas = [
+      { price: a.entrada, color: '#38bdf8', title: a.accion === 'ENTRAR' ? `ENTRAR ${a.direccion === 'short' ? 'SHORT' : 'LONG'}` : 'Entrada' },
+      { price: a.stop, color: '#ef4444', title: 'STOP' },
+      { price: a.target, color: '#10b981', title: 'TAKE PROFIT' },
+    ]
+    for (const l of lineas) {
+      if (!(l.price > 0)) continue
+      preciosLineasRef.current.push(l.price)
+      priceLinesRef.current.push(serie.createPriceLine({
+        price: l.price, color: l.color, lineWidth: 2, lineStyle: estilo, axisLabelVisible: true, title: l.title,
+      }))
+    }
+  }, [asistente?.accion, asistente?.entrada, asistente?.stop, asistente?.target, interval])
+
+  // ───── Marcas de señales y trades en las velas ─────
+  // Flecha = señal del semáforo (verde: llegó al TP, roja: tocó el stop, amarilla: en curso).
+  // Círculo azul = trade tuyo.
+  useEffect(() => {
+    let cancelado = false
+    const cargar = async () => {
+      if (!markersRef.current) return
+      if (!mostrarSenales) { markersRef.current.setMarkers([]); return }
+      try {
+        const paso = interval === '30' ? 1800 : 300
+        const alinear = (t) => Math.floor(t / paso) * paso
+        const [senales, trades] = await Promise.all([
+          window.electronAPI.getSenales?.({ limit: 300 }) ?? [],
+          window.electronAPI.getTrades?.({ limit: 100 }) ?? [],
+        ])
+        const marcas = []
+        for (const s of Array.isArray(senales) ? senales : []) {
+          if (s.estado === 'descartada') continue
+          const color = s.estado === 'target' ? '#10b981' : s.estado === 'stop' ? '#ef4444' : s.estado === 'pendiente' ? '#facc15' : '#94a3b8'
+          const largo = s.direccion === 'long'
+          marcas.push({
+            time: alinear(s.vela_time),
+            position: largo ? 'belowBar' : 'aboveBar',
+            shape: largo ? 'arrowUp' : 'arrowDown',
+            color,
+            text: s.alerta === 'HOT' ? 'HOT' : 'w',
+          })
+        }
+        for (const t of Array.isArray(trades) ? trades : []) {
+          const ts = Math.floor(new Date(t.fecha_hora).getTime() / 1000)
+          marcas.push({
+            time: alinear(ts),
+            position: t.direccion === 'short' ? 'aboveBar' : 'belowBar',
+            shape: 'circle',
+            color: '#38bdf8',
+            text: t.resultado === 'ganada' ? 'E ✓' : t.resultado === 'perdida' ? 'E ✗' : 'E',
+          })
+        }
+        marcas.sort((a, b) => a.time - b.time)
+        if (!cancelado && markersRef.current) markersRef.current.setMarkers(marcas)
+      } catch (err) {
+        console.error('[Chart] Error cargando marcas:', err)
+      }
+    }
+    cargar()
+    return () => { cancelado = true }
+  }, [interval, mostrarSenales, asistente?.accion, asistente?.tradeId, asistente?.dia?.tradesHoy, Math.floor((asistente?.generadoEn || 0) / 300000)])
+
   // Formatear precio
   const formatPrice = (price) => {
     if (price === null || price === undefined) return '—'
@@ -321,6 +412,13 @@ export default function Chart({ interval = '5', height = 420 }) {
           </span>
         </div>
         <div className="flex items-center gap-2">
+          <button
+            onClick={() => setMostrarSenales(v => !v)}
+            className={`text-xs px-2 py-0.5 rounded border ${mostrarSenales ? 'border-emerald-600 text-emerald-400' : 'border-slate-700 text-slate-500'}`}
+            title="Flechas: señales del semáforo (verde TP, rojo stop, amarillo en curso). Círculos: tus trades."
+          >
+            {mostrarSenales ? '◉ Señales' : '○ Señales'}
+          </button>
           <div className={`w-2 h-2 rounded-full ${connected ? 'bg-emerald-500 animate-pulse' : 'bg-red-500'}`}></div>
           <span className="text-xs text-slate-400">
             {connected ? 'En vivo' : 'Sin datos'}

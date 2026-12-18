@@ -442,6 +442,15 @@ function getEdgeStats(modo = 'demo') {
 }
 
 /**
+ * Trades de hoy en hora argentina (para el gestor de riesgo diario)
+ */
+function getTradesHoy() {
+  const dia = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' })
+  const desde = new Date(`${dia}T00:00:00-03:00`).toISOString()
+  return getDB().prepare('SELECT * FROM trades WHERE fecha_hora >= ? ORDER BY COALESCE(fecha_hora_cierre, fecha_hora) ASC').all(desde)
+}
+
+/**
  * Obtener el trade abierto actual
  */
 function getOpenTrade() {
@@ -488,6 +497,7 @@ module.exports = {
   getStats,
   getEdgeStats,
   getOpenTrade,
+  getTradesHoy,
   getPesos,
   updatePeso
 }

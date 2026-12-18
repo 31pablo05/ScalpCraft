@@ -59,7 +59,7 @@ function resumirSemaforo(semaphore) {
   )
 }
 
-export default function TradeForm({ indicators, semaphore, vetoActivo = false, onTradeSaved }) {
+export default function TradeForm({ indicators, semaphore, vetoActivo = false, planCargado = null, onTradeSaved }) {
   const [openTrade, setOpenTrade] = useState(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -87,6 +87,25 @@ export default function TradeForm({ indicators, semaphore, vetoActivo = false, o
       precio_entrada: prev.precio_entrada || indicators.lastClose?.toFixed(1) || '',
     }))
   }, [indicators, openTrade])
+
+  // "Cargar este plan" desde la tarjeta de señal: completa todo el formulario
+  useEffect(() => {
+    if (!planCargado || openTrade) return
+    prellenado.current = true
+    targetManual.current = true
+    setError(null)
+    setFormData(prev => ({
+      ...prev,
+      direccion: planCargado.direccion,
+      precio_entrada: planCargado.entrada != null ? String(planCargado.entrada) : prev.precio_entrada,
+      stop_loss: planCargado.stop != null ? String(planCargado.stop) : prev.stop_loss,
+      take_profit: planCargado.target != null ? String(planCargado.target) : prev.take_profit,
+      apalancamiento: planCargado.riesgo?.apalancamiento != null ? String(planCargado.riesgo.apalancamiento) : prev.apalancamiento,
+      monto_usdt: planCargado.tamano?.margenUSDT != null ? String(planCargado.tamano.margenUSDT) : prev.monto_usdt,
+      cierre_confirmado_ema12: true,
+    }))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [planCargado?.nonce])
 
   const handleChange = (field, value) => {
     setError(null)

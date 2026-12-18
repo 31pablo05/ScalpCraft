@@ -33,6 +33,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   setAutoAnalysis: (enabled) => ipcRenderer.invoke('set-auto-analysis', enabled),
   onAutoAnalysis: (callback) => subscribe('auto-analysis', callback),
   getVeto: () => ipcRenderer.invoke('get-veto'),
+  // Asistente: ENTRAR / ESPERAR / NO_OPERAR / EN_OPERACION / SALIR
+  getAsistente: () => ipcRenderer.invoke('get-asistente'),
+  onAsistente: (callback) => subscribe('asistente', callback),
+  getRiesgo: () => ipcRenderer.invoke('get-riesgo'),
+  setRiesgo: (cfg) => ipcRenderer.invoke('set-riesgo', cfg),
   getMercado: () => ipcRenderer.invoke('get-mercado'),
   // Señales registradas solas (forward test) y backtest sobre historial
   getSenales: (filtros) => ipcRenderer.invoke('get-senales', filtros),

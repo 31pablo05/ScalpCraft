@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain } = require('electron')
+const { app, BrowserWindow, ipcMain, Notification } = require('electron')
 const path = require('path')
 require('dotenv').config()
 
@@ -7,7 +7,8 @@ const { initDB, getConfig, setConfig } = require('./services/db')
 const { initBybit, getKlines, onNewCandle, onTick, stopBybit, isConnected, fetchMercado } = require('./services/bybit')
 const { calculateIndicators } = require('./services/indicators')
 const { evaluateSemaphore, setSRFilter, getSRFilter } = require('./services/semaphore')
-const { saveTrade, updateTrade, closeTrade, getTrades, getStats, getOpenTrade, getPesos, updatePeso } = require('./services/trades')
+const { saveTrade, updateTrade, closeTrade, getTrades, getStats, getOpenTrade, getTradesHoy, getPesos, updatePeso } = require('./services/trades')
+const { construirAsistente, normalizarRiesgo } = require('./services/asistente')
 const { analyzeTrade, analyzeStats } = require('./services/claude')
 const { registrarSenal, resolverPendientes, vincularTrade, getSenales, getSenalesStats } = require('./services/senales')
 const { obtenerHistorial, correrBacktest } = require('./services/backtest')
@@ -29,6 +30,59 @@ function ultimoBacktest() {
   return { archivo: archivos[0].f, ...datos }
 }
 let backtestCorriendo = false
+
+// ───── Asistente de operación (ENTRAR / ESPERAR / SALIR) ─────
+const estadoMercado = { vela: null, indicators: null, semaphore: null }
+let ultimoAsistente = null
+
+function getRiesgo() {
+  try { return normalizarRiesgo(getConfig('riesgo', {})) } catch { return normalizarRiesgo({}) }
+}
+
+function avisar(titulo, cuerpo) {
+  try {
+    if (Notification.isSupported()) new Notification({ title: titulo, body: cuerpo }).show()
+  } catch (err) {
+    console.error('[main] Notificación:', err.message)
+  }
+}
+
+/** Recalcula la instrucción y la manda a la ventana. Avisa con notificación si cambia a ENTRAR o SALIR. */
+function cargarEstadoInicial() {
+  if (estadoMercado.vela) return
+  const k5 = getKlines('5')
+  if (!k5?.length) return
+  const indicators = calculateIndicators(k5, getKlines('30'))
+  estadoMercado.vela = k5[k5.length - 1]
+  estadoMercado.indicators = indicators
+  estadoMercado.semaphore = evaluateSemaphore(indicators)
+}
+
+function recalcularAsistente(precio = null) {
+  cargarEstadoInicial()
+  let tradeAbierto = null
+  let tradesHoy = []
+  try { tradeAbierto = getOpenTrade(); tradesHoy = getTradesHoy() } catch { /* sin DB */ }
+  const a = construirAsistente({
+    ...estadoMercado,
+    tradeAbierto,
+    precio: precio ?? estadoMercado.indicators?.lastClose,
+    tradesHoy,
+    riesgo: getRiesgo(),
+    veto: vetoActivo,
+  })
+  const antes = ultimoAsistente
+  ultimoAsistente = a
+  const cambio = !antes || antes.accion !== a.accion || antes.tradeId !== a.tradeId || antes.entrada !== a.entrada
+  if (cambio && a.accion === 'ENTRAR') {
+    avisar(`🔥 ENTRAR ${a.direccion === 'long' ? 'LONG' : 'SHORT'} BTC/USDT`, `Entrada ~${a.entrada} · Stop ${a.stop} · TP ${a.target}`)
+  }
+  if (cambio && a.accion === 'SALIR') {
+    avisar('⚠️ SALIR del trade', a.mensaje)
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('asistente', a)
+  return a
+}
 
 const diaARG = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' })
 
@@ -150,6 +204,9 @@ ipcMain.handle('set-sr-filter', async (event, estado) => {
     const result = setSRFilter(estado)
     if (result) {
       try { setConfig('sr_estado', estado) } catch { /* sin DB: solo en memoria */ }
+      // El S/R cambia el score: recalcular la instrucción con el estado nuevo
+      if (estadoMercado.indicators) estadoMercado.semaphore = evaluateSemaphore(estadoMercado.indicators)
+      setImmediate(() => { try { recalcularAsistente() } catch { /* sin datos */ } })
       return { ok: true, estado }
     } else {
       return { ok: false, error: 'Estado inválido' }
@@ -181,6 +238,7 @@ ipcMain.handle('save-trade', async (event, tradeData) => {
       open_interest: mercado?.openInterest ?? null,
     })
     try { vincularTrade(Number(id), tradeData.direccion) } catch (e) { console.error('[main] vincularTrade:', e.message) }
+    recalcularAsistente()
     return { ok: true, id }
   } catch (err) {
     console.error('[main] Error guardando trade:', err.message)
@@ -200,7 +258,9 @@ ipcMain.handle('update-trade', async (event, { id, fields }) => {
 
 ipcMain.handle('close-trade', async (event, { id, datos }) => {
   try {
-    return closeTrade(id, datos, getKlines('5'))
+    const r = closeTrade(id, datos, getKlines('5'))
+    recalcularAsistente()
+    return r
   } catch (err) {
     console.error('[main] Error cerrando trade:', err.message)
     return { ok: false, error: err.message }
@@ -308,12 +368,30 @@ ipcMain.handle('analyze-stats', async (event, args) => {
 
 ipcMain.handle('set-veto', async (event, activo) => {
   vetoActivo = Boolean(activo)
+  setImmediate(() => { try { recalcularAsistente() } catch { /* sin datos todavía */ } })
   // El veto es "del día": se guarda con la fecha argentina y vence a medianoche
   try { setConfig('veto', { activo: vetoActivo, dia: diaARG() }) } catch { /* sin DB: solo en memoria */ }
   return { ok: true }
 })
 
 ipcMain.handle('get-veto', async () => ({ activo: vetoActivo }))
+
+ipcMain.handle('get-asistente', async () => {
+  try { return recalcularAsistente() } catch (err) { return { error: err.message } }
+})
+
+ipcMain.handle('get-riesgo', async () => getRiesgo())
+
+ipcMain.handle('set-riesgo', async (event, cfg) => {
+  try {
+    const limpio = normalizarRiesgo(cfg)
+    setConfig('riesgo', limpio)
+    recalcularAsistente()
+    return { ok: true, riesgo: limpio }
+  } catch (err) {
+    return { ok: false, error: err.message }
+  }
+})
 
 ipcMain.handle('get-mercado', async () => fetchMercado().catch(() => null))
 
@@ -393,12 +471,17 @@ app.whenReady().then(async () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('price-tick', candle)
     }
+    // Con un trade abierto, vigilar stop / TP en cada tick (máx. 1 por segundo)
+    if (ultimoAsistente?.tradeId) {
+      try { recalcularAsistente(candle.close) } catch (err) { console.error('[main] Asistente en tick:', err.message) }
+    }
   })
 
   onNewCandle(async (candle) => {
     const klines5m = getKlines('5')
     const indicators = calculateIndicators(klines5m, getKlines('30'))
     const semaphore = evaluateSemaphore(indicators)
+    Object.assign(estadoMercado, { vela: candle, indicators, semaphore })
 
     // Forward test: registrar la señal de esta vela y resolver las anteriores
     try {
@@ -418,6 +501,7 @@ app.whenReady().then(async () => {
         semaphore,
         connected: isConnected(),
       })
+      try { recalcularAsistente(candle.close) } catch (err) { console.error('[main] Asistente:', err.message) }
       
       // Análisis automático cuando está HOT
       // Con veto activo no se gasta API ni se tienta al trader

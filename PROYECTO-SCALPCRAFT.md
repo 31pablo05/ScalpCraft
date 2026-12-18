@@ -324,6 +324,12 @@ scalpcraft/
 - Cada trade guarda hora ARG, sesión, ATR, distancia del stop, funding, open interest y MFE/MAE.
 - S/R manual y veto del día persisten al reiniciar.
 
+**Fase 4.6 — Asistente de operación** *(dic 2026)*
+- Tarjeta "Qué hacer ahora": ESPERAR / ENTRAR (con entrada, stop, TP y tamaño) / EN OPERACIÓN / SALIR / NO OPERAR.
+- Líneas de entrada, stop y TP en el gráfico + marcas de señales y trades en las velas.
+- Notificación y sonido al ENTRAR y al SALIR. Gestor de riesgo diario (meta, pérdida máx., racha).
+- Mismas reglas que el backtest; stop mínimo 0.15% para que la comisión no se coma la R.
+
 **Fase 5 — Pulido del cerebro (continuo)**
 - Incorporar Fibonacci / Estrategia 2.
 - Ajustar pesos de confluencia con la data real de la demo.

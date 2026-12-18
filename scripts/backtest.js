@@ -6,6 +6,7 @@
 //   npm run backtest -- --stop vela  → stop en el extremo de la vela en vez de la EMA 12
 //   npm run backtest -- --solo-hot   → solo señales HOT
 //   npm run backtest -- --ratio 3    → target 3:1 en vez de 2:1
+//   npm run backtest -- --min-stop 0.1 → aceptar stops desde 0.10% (por defecto 0.15%)
 //
 // Guarda el resultado completo en data/backtests/ (JSON) y lo muestra en pantalla.
 // La app lo puede leer desde la pestaña Stats → Backtest.
@@ -23,6 +24,7 @@ const arg = (nombre, def) => {
 const dias = Math.min(Math.max(parseInt(arg('dias', '90'), 10) || 90, 15), 730)
 const modoStop = arg('stop', 'ema12') === 'vela' ? 'vela' : 'ema12'
 const alertas = args.includes('--solo-hot') ? ['HOT'] : ['HOT', 'WARM']
+const minStopPct = Math.min(Math.max(parseFloat(arg('min-stop', '0.15')) || 0.15, 0.03), 1)
 const ratio = Math.min(Math.max(parseFloat(arg('ratio', '2')) || 2, 1), 5)
 
 const DATA = path.join(__dirname, '..', 'data')
@@ -40,7 +42,7 @@ function tabla(titulo, grupo, etiquetas = {}) {
 }
 
 async function main() {
-  console.log(`\nScalpCraft · backtest BTC/USDT 5m · últimos ${dias} días · stop: ${modoStop} · target ${ratio}:1 · alertas: ${alertas.join('+')}\n`)
+  console.log(`\nScalpCraft · backtest BTC/USDT 5m · últimos ${dias} días · stop: ${modoStop} · target ${ratio}:1 · stop mín ${minStopPct}% · alertas: ${alertas.join('+')}\n`)
   const progreso = ({ etapa, hecho, total }) => {
     process.stdout.write(`\r  ${etapa.padEnd(18)} ${Math.round((hecho / total) * 100)}%   `)
   }
@@ -48,7 +50,7 @@ async function main() {
   const v5 = await obtenerHistorial('5', dias + 2, { dirCache, onProgreso: progreso })
   const v30 = await obtenerHistorial('30', dias + 6, { dirCache, onProgreso: progreso })
   const t0 = Date.now()
-  const r = await correrBacktest(v5, v30, { modoStop, alertas, ratio, onProgreso: progreso })
+  const r = await correrBacktest(v5, v30, { modoStop, alertas, ratio, minStopPct, onProgreso: progreso })
   process.stdout.write(`\r  listo en ${((Date.now() - t0) / 1000).toFixed(0)}s${' '.repeat(30)}\n`)
 
   const s = r.resumen

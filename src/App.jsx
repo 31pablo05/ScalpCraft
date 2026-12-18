@@ -5,6 +5,8 @@ import ProbabilityMeter from './components/ProbabilityMeter'
 import VetoBanner from './components/VetoBanner'
 import TradeForm from './components/TradeForm'
 import Stats from './components/Stats'
+import SenalCard from './components/SenalCard'
+import RiesgoConfig from './components/RiesgoConfig'
 import AnalyzeButton from './components/AnalyzeButton'
 import ClaudePanel from './components/ClaudePanel'
 
@@ -22,6 +24,10 @@ export default function App() {
   const [loadingAnalisis, setLoadingAnalisis] = useState(false)
   const [autoAnalysis, setAutoAnalysis] = useState(false)
   const previousAlertaRef = useRef(null)
+  const [asistente, setAsistente] = useState(null)
+  const [riesgoAbierto, setRiesgoAbierto] = useState(false)
+  const [planCargado, setPlanCargado] = useState(null)
+  const accionAnteriorRef = useRef(null)
 
   useEffect(() => {
     // Cargar indicadores y semáforo iniciales
@@ -66,6 +72,10 @@ export default function App() {
       }
     })
 
+    // Asistente: qué hacer ahora (ENTRAR / ESPERAR / SALIR…)
+    window.electronAPI.getAsistente?.().then(a => a && !a.error && setAsistente(a)).catch(() => {})
+    const offAsistente = window.electronAPI.onAsistente?.((event, a) => setAsistente(a)) || (() => {})
+
     // Escuchar análisis automático
     const offAuto = window.electronAPI.onAutoAnalysis((event, resultado) => {
       if (resultado && resultado.ok) {
@@ -82,6 +92,7 @@ export default function App() {
     // Cleanup
     return () => {
       offMarket()
+      offAsistente()
       offAuto()
       offTick()
       window.clearInterval(vigilancia)
@@ -162,6 +173,32 @@ export default function App() {
     setToast(msg)
     setTimeout(() => setToast(null), 2000)
   }
+
+  // Sonido distinto para ENTRAR (dos tonos agudos) y SALIR (tres tonos graves)
+  useEffect(() => {
+    const accion = asistente?.accion
+    if (accion && accion !== accionAnteriorRef.current && (accion === 'ENTRAR' || accion === 'SALIR')) {
+      try {
+        const ctx = new AudioContext()
+        const tonos = accion === 'ENTRAR' ? [880, 1175] : [440, 330, 440]
+        tonos.forEach((f, i) => {
+          const osc = ctx.createOscillator()
+          const gain = ctx.createGain()
+          osc.connect(gain)
+          gain.connect(ctx.destination)
+          osc.frequency.value = f
+          const t = ctx.currentTime + i * 0.25
+          gain.gain.setValueAtTime(0.12, t)
+          gain.gain.exponentialRampToValueAtTime(0.001, t + 0.2)
+          osc.start(t)
+          osc.stop(t + 0.2)
+        })
+      } catch (err) {
+        console.error('[App] Error reproduciendo aviso:', err)
+      }
+    }
+    accionAnteriorRef.current = accion
+  }, [asistente?.accion])
 
   // Beep cuando el score llega a HOT
   useEffect(() => {
@@ -292,7 +329,7 @@ export default function App() {
           <>
             {/* Columna izquierda - Gráfico (70%) */}
             <div className="w-[70%] bg-slate-950 p-3">
-              <Chart interval={interval} height={chartHeight} />
+              <Chart interval={interval} height={chartHeight} asistente={asistente} />
             </div>
 
             {/* Columna derecha - Paneles (30%) */}
@@ -313,6 +350,13 @@ export default function App() {
                 }
               `}</style>
           
+          {/* Sección 0 - Qué hacer ahora */}
+          <SenalCard
+            asistente={asistente}
+            onUsarPlan={(plan) => setPlanCargado({ ...plan, nonce: Date.now() })}
+            onConfigurar={() => setRiesgoAbierto(true)}
+          />
+
           {/* Sección 1 - VetoBanner */}
           <VetoBanner
             activo={vetoActivo}
@@ -366,6 +410,7 @@ export default function App() {
             indicators={indicators}
             semaphore={semaphore}
             vetoActivo={vetoActivo}
+            planCargado={planCargado}
             onTradeSaved={handleTradeSaved}
           />
 
@@ -528,6 +573,8 @@ export default function App() {
           </>
         )}
       </div>
+
+      <RiesgoConfig abierto={riesgoAbierto} onCerrar={() => setRiesgoAbierto(false)} />
 
       {/* Toast de notificaciones */}
       {toast && (
