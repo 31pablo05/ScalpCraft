@@ -201,7 +201,9 @@ function calcularExcursion(trade, velas5m, cierre) {
   const stop = trade.stop_loss ?? trade.precio_stop
   const riesgo = Math.abs(trade.precio_entrada - stop)
   if (!(riesgo > 0) || !velas5m?.length) return { mfe_r: null, mae_r: null }
-  const desde = new Date(trade.fecha_hora).getTime() / 1000 - 300 // incluye la vela de entrada
+  // Solo velas que empiezan en o después de la entrada: la vela donde se entró
+  // tiene parte de su rango ANTES de la posición y no se puede separar
+  const desde = new Date(trade.fecha_hora).getTime() / 1000
   const hasta = cierre.getTime() / 1000
   const velas = velas5m.filter((v) => v.time >= desde && v.time <= hasta)
   if (!velas.length) return { mfe_r: null, mae_r: null }

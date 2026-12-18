@@ -113,7 +113,7 @@ function evaluateCierreVsEMA12(ind, dir) {
 /**
  * Evaluar Filtro 6: Estructura S/R (manual)
  */
-function evaluateEstructuraSR() {
+function evaluateEstructuraSR(estado = srFilterState) {
   const labels = {
     verde: 'Nivel confirmado',
     amarillo: 'Nivel débil',
@@ -122,8 +122,8 @@ function evaluateEstructuraSR() {
   }
 
   return {
-    estado: srFilterState,
-    label: labels[srFilterState] || 'No evaluado',
+    estado,
+    label: labels[estado] || 'No evaluado',
     valor: 'Manual'
   }
 }
@@ -198,7 +198,12 @@ function countByColor(filtros) {
 /**
  * Función principal: evaluar todos los filtros
  */
-function evaluateSemaphore(indicators) {
+/**
+ * @param {Object} indicators
+ * @param {Object} [opciones] srEstado: fuerza el estado del filtro S/R (el backtest usa 'gris'
+ *   para no mezclar la lectura manual de hoy con velas históricas)
+ */
+function evaluateSemaphore(indicators, opciones = {}) {
   if (!indicators) {
     return null
   }
@@ -216,7 +221,7 @@ function evaluateSemaphore(indicators) {
       dmi: evaluateDMI_ADX(indicators, direccion),
       rsi: evaluateRSI(indicators, direccion),
       cierre: evaluateCierreVsEMA12(indicators, direccion),
-      estructura: evaluateEstructuraSR()
+      estructura: evaluateEstructuraSR(opciones.srEstado ?? srFilterState)
     }
 
     const score = calculateScore(filtros)

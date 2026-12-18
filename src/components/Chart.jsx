@@ -60,8 +60,8 @@ export default function Chart({ interval = '5', height = 420 }) {
   }
 
   // Cargar datos históricos
-  const loadHistoricalData = async () => {
-    setLoading(true)
+  const loadHistoricalData = async (silencioso = false) => {
+    if (!silencioso) setLoading(true)
     setError(null)
 
     try {
@@ -235,7 +235,10 @@ export default function Chart({ interval = '5', height = 420 }) {
 
     const offTick = window.electronAPI.onPriceTick((event, candle) => {
       setConnected(true)
-      if (!esVivo || !candle || !candleSeriesRef.current) return
+      if (!candle) return
+      // El precio es el mismo en cualquier vista; la vela de 5m solo se dibuja en 5m
+      if (!esVivo) { actualizarPrecio(candle.close); return }
+      if (!candleSeriesRef.current) return
       candleSeriesRef.current.update(candle)
       actualizarPrecio(candle.close)
     })
@@ -244,7 +247,9 @@ export default function Chart({ interval = '5', height = 420 }) {
       if (!data) return
       const { candle, indicators, connected: isConnected } = data
       setConnected(isConnected !== undefined ? isConnected : true)
-      if (!esVivo || !candle) return
+      if (!candle) return
+      // En 30m no se mezclan velas de 5m: se recarga la serie de 30m (incluye las ya cerradas)
+      if (!esVivo) { loadHistoricalData(true); return }
 
       if (candleSeriesRef.current) {
         candleSeriesRef.current.update({

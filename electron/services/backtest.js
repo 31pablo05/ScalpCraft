@@ -208,29 +208,32 @@ async function correrBacktest(velas5m, velas30m, opts = {}) {
     throw new Error(`Hacen falta al menos ${VENTANA_5M + 10} velas de 5m para el backtest`)
   }
 
-  // Prefiltro barato: la regla estrella exige que la vela haya cruzado la EMA 12.
-  // Solo en esas velas se calcula el semáforo completo (ahorra ~80% del tiempo).
+  // Prefiltro barato: HOT exige que la vela haya cruzado la EMA 12, así que en
+  // corridas solo-HOT se evalúa el semáforo nada más en esas velas. WARM puede
+  // darse sin ese cruce, por eso con WARM incluido se evalúan todas las velas.
   const closes = velas5m.map((v) => v.close)
   const ema12 = EMA.calculate({ period: 12, values: closes })
   const offEma = closes.length - ema12.length
 
+  const soloHot = o.alertas.length === 1 && o.alertas[0] === 'HOT'
   let j30 = 0 // cantidad de velas de 30m ya cerradas en el momento i
   const total = velas5m.length
   for (let i = VENTANA_5M; i < total - 1; i++) {
-    if (i % 3000 === 0) {
+    if (i % 1000 === 0) {
       o.onProgreso?.({ etapa: 'simulando', hecho: i, total })
       await new Promise((r) => setImmediate(r)) // no congelar la app
     }
     const vela = velas5m[i]
     const e = ema12[i - offEma]
     const cruzo = e != null && ((vela.low < e && vela.close > e) || (vela.high > e && vela.close < e))
-    if (!cruzo) continue
+    if (soloHot && !cruzo) continue
 
     const cierre5 = vela.time + 300
     while (j30 < velas30m.length && velas30m[j30].time + 1800 <= cierre5) j30++
     const ventana30 = velas30m.slice(Math.max(0, j30 - VENTANA_30M), j30)
     const ind = calculateIndicators(velas5m.slice(i - VENTANA_5M + 1, i + 1), ventana30.length >= 200 ? ventana30 : null)
-    const sem = evaluateSemaphore(ind)
+    // S/R siempre en gris: la lectura manual de hoy no vale para velas históricas
+    const sem = evaluateSemaphore(ind, { srEstado: 'gris' })
     if (!sem || !sem.direccion || !o.alertas.includes(sem.alerta)) continue
 
     // Entrada al precio de apertura de la vela siguiente (cuando realmente podrías entrar)

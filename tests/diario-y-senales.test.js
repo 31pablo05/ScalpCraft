@@ -40,6 +40,8 @@ if (db) {
     const id = trades.saveTrade({ direccion: 'long', precio_entrada: 100000, stop_loss: 99800, monto_usdt: 10, apalancamiento: 20, fecha_hora: new Date(Date.now() - 20 * 60000).toISOString() })
     const ahora = Math.floor(Date.now() / 1000)
     const velas = [
+      // Vela anterior a la entrada: su máximo NO cuenta como excursión del trade
+      { time: ahora - 1500, open: 100000, high: 101000, low: 99000, close: 100000 },
       { time: ahora - 900, open: 100000, high: 100250, low: 99950, close: 100100 },
       { time: ahora - 600, open: 100100, high: 100150, low: 99900, close: 99950 },
     ]
