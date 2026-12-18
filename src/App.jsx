@@ -27,6 +27,10 @@ export default function App() {
     // Cargar indicadores y semáforo iniciales
     const loadInitialData = async () => {
       try {
+        // El veto del día sobrevive a un reinicio de la app
+        const veto = await window.electronAPI.getVeto?.()
+        if (veto?.activo) setVetoActivo(true)
+
         const indicatorsData = await window.electronAPI.getIndicators()
         setIndicators(indicatorsData)
         
@@ -532,10 +536,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Stats (oculto) para mantener datos cargados */}
-      <div className="hidden">
-        <Stats visible={vista === 'stats'} />
-      </div>
     </div>
   )
 }

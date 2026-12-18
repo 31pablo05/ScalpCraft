@@ -32,5 +32,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   analyzeStats: (pregunta) => ipcRenderer.invoke('analyze-stats', { pregunta }),
   setAutoAnalysis: (enabled) => ipcRenderer.invoke('set-auto-analysis', enabled),
   onAutoAnalysis: (callback) => subscribe('auto-analysis', callback),
+  getVeto: () => ipcRenderer.invoke('get-veto'),
+  getMercado: () => ipcRenderer.invoke('get-mercado'),
+  // Señales registradas solas (forward test) y backtest sobre historial
+  getSenales: (filtros) => ipcRenderer.invoke('get-senales', filtros),
+  getSenalesStats: () => ipcRenderer.invoke('get-senales-stats'),
+  runBacktest: (opciones) => ipcRenderer.invoke('run-backtest', opciones),
+  getUltimoBacktest: () => ipcRenderer.invoke('get-ultimo-backtest'),
+  onBacktestProgress: (callback) => subscribe('backtest-progress', callback),
   // Los métodos de cada fase se agregan acá
 })

@@ -54,6 +54,46 @@ function createTables() {
       captura_path            TEXT
     );
 
+    -- Cada señal HOT/WARM del semáforo, la hayas operado o no. Se resuelve sola
+    -- (target, stop o tiempo) mirando las velas siguientes: es el "forward test".
+    CREATE TABLE IF NOT EXISTS senales (
+      id             INTEGER PRIMARY KEY AUTOINCREMENT,
+      vela_time      INTEGER NOT NULL UNIQUE,  -- inicio de la vela de 5m que dio la señal (seg)
+      fecha_hora     TEXT    NOT NULL,
+      hora_arg       INTEGER,
+      dia_semana     TEXT,
+      sesion         TEXT,
+      direccion      TEXT    NOT NULL,
+      alerta         TEXT    NOT NULL,
+      score          REAL,
+      estado_semaforos TEXT,
+      adx            REAL,
+      rsi            REAL,
+      atr_pct        REAL,
+      funding_rate   REAL,
+      open_interest  REAL,
+      veto           INTEGER DEFAULT 0,
+      sr_estado      TEXT,
+      precio_entrada REAL,
+      precio_stop    REAL,
+      precio_target  REAL,
+      stop_pct       REAL,
+      estado         TEXT    NOT NULL DEFAULT 'pendiente', -- pendiente | target | stop | tiempo | descartada
+      r_neto         REAL,
+      mfe_r          REAL,
+      mae_r          REAL,
+      velas_hasta_salida INTEGER,
+      trade_id       INTEGER,                  -- si la operaste, el id del trade
+      resuelta_en    TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_senales_estado ON senales (estado);
+
+    -- Preferencias que antes se perdían al cerrar la app (S/R manual, veto)
+    CREATE TABLE IF NOT EXISTS config (
+      clave TEXT PRIMARY KEY,
+      valor TEXT
+    );
+
     CREATE TABLE IF NOT EXISTS config_pesos (
       id          INTEGER PRIMARY KEY AUTOINCREMENT,
       filtro      TEXT    NOT NULL UNIQUE,
@@ -96,6 +136,16 @@ const EXTRA_TRADE_COLUMNS = {
   duracion_minutos:  'REAL',
   fecha_hora_cierre: 'TEXT',
   sigue_plan:        'INTEGER', // 1 = respeté todas las reglas, 0 = me salí del plan
+  // Contexto para encontrar los mejores horarios y condiciones
+  hora_arg:          'INTEGER', // 0–23, hora argentina de la entrada
+  dia_semana:        'TEXT',
+  sesion:            'TEXT',    // asia | londres | londres_ny | nueva_york | fuera
+  atr_pct:           'REAL',    // volatilidad (ATR 14 de 5m en % del precio)
+  stop_pct:          'REAL',    // distancia del stop en % del precio
+  funding_rate:      'REAL',    // funding de Bybit al entrar
+  open_interest:     'REAL',    // open interest (BTC) al entrar
+  mfe_r:             'REAL',    // lo máximo que fue a favor, en R
+  mae_r:             'REAL',    // lo máximo que fue en contra, en R
 }
 
 function migrateTrades() {
@@ -109,9 +159,20 @@ function migrateTrades() {
   db.exec('CREATE INDEX IF NOT EXISTS idx_trades_modo_fecha ON trades (modo, fecha_hora)')
 }
 
+function getConfig(clave, defecto = null) {
+  const fila = getDB().prepare('SELECT valor FROM config WHERE clave = ?').get(clave)
+  if (!fila) return defecto
+  try { return JSON.parse(fila.valor) } catch { return fila.valor }
+}
+
+function setConfig(clave, valor) {
+  getDB().prepare('INSERT INTO config (clave, valor) VALUES (?, ?) ON CONFLICT(clave) DO UPDATE SET valor = excluded.valor')
+    .run(clave, JSON.stringify(valor))
+}
+
 function getDB() {
   if (!db) throw new Error('DB no inicializada. Llamá a initDB() primero.')
   return db
 }
 
-module.exports = { initDB, getDB }
+module.exports = { initDB, getDB, getConfig, setConfig }

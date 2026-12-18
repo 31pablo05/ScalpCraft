@@ -2,12 +2,35 @@ const { app, BrowserWindow, ipcMain } = require('electron')
 const path = require('path')
 require('dotenv').config()
 
-const { initDB } = require('./services/db')
-const { initBybit, getKlines, onNewCandle, onTick, stopBybit, isConnected } = require('./services/bybit')
+const fs = require('fs')
+const { initDB, getConfig, setConfig } = require('./services/db')
+const { initBybit, getKlines, onNewCandle, onTick, stopBybit, isConnected, fetchMercado } = require('./services/bybit')
 const { calculateIndicators } = require('./services/indicators')
 const { evaluateSemaphore, setSRFilter, getSRFilter } = require('./services/semaphore')
 const { saveTrade, updateTrade, closeTrade, getTrades, getStats, getOpenTrade, getPesos, updatePeso } = require('./services/trades')
 const { analyzeTrade, analyzeStats } = require('./services/claude')
+const { registrarSenal, resolverPendientes, vincularTrade, getSenales, getSenalesStats } = require('./services/senales')
+const { obtenerHistorial, correrBacktest } = require('./services/backtest')
+
+// Carpeta de datos (historial descargado y resultados de backtests)
+function dataDir() {
+  return app.isPackaged ? app.getPath('userData') : path.join(__dirname, '..', 'data')
+}
+
+function ultimoBacktest() {
+  const dir = path.join(dataDir(), 'backtests')
+  if (!fs.existsSync(dir)) return null
+  const archivos = fs.readdirSync(dir).filter(f => f.endsWith('.json'))
+    .map(f => ({ f, t: fs.statSync(path.join(dir, f)).mtimeMs }))
+    .sort((a, b) => b.t - a.t)
+  if (!archivos.length) return null
+  const datos = JSON.parse(fs.readFileSync(path.join(dir, archivos[0].f), 'utf8'))
+  delete datos.operaciones // la lista completa es muy grande para la UI
+  return { archivo: archivos[0].f, ...datos }
+}
+let backtestCorriendo = false
+
+const diaARG = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' })
 
 const isDev = !app.isPackaged
 let mainWindow = null
@@ -126,6 +149,7 @@ ipcMain.handle('set-sr-filter', async (event, estado) => {
   try {
     const result = setSRFilter(estado)
     if (result) {
+      try { setConfig('sr_estado', estado) } catch { /* sin DB: solo en memoria */ }
       return { ok: true, estado }
     } else {
       return { ok: false, error: 'Estado inválido' }
@@ -147,7 +171,16 @@ ipcMain.handle('get-sr-filter', async () => {
 
 ipcMain.handle('save-trade', async (event, tradeData) => {
   try {
-    const id = saveTrade(tradeData)
+    // Contexto de mercado que el renderer no conoce: volatilidad, funding y open interest
+    const ind = calculateIndicators(getKlines('5'), getKlines('30'))
+    const mercado = await fetchMercado().catch(() => null)
+    const id = saveTrade({
+      ...tradeData,
+      atr_pct: tradeData.atr_pct ?? ind?.atrPct ?? null,
+      funding_rate: mercado?.fundingRate ?? null,
+      open_interest: mercado?.openInterest ?? null,
+    })
+    try { vincularTrade(Number(id), tradeData.direccion) } catch (e) { console.error('[main] vincularTrade:', e.message) }
     return { ok: true, id }
   } catch (err) {
     console.error('[main] Error guardando trade:', err.message)
@@ -167,7 +200,7 @@ ipcMain.handle('update-trade', async (event, { id, fields }) => {
 
 ipcMain.handle('close-trade', async (event, { id, datos }) => {
   try {
-    return closeTrade(id, datos)
+    return closeTrade(id, datos, getKlines('5'))
   } catch (err) {
     console.error('[main] Error cerrando trade:', err.message)
     return { ok: false, error: err.message }
@@ -254,9 +287,14 @@ ipcMain.handle('analyze-stats', async (event, args) => {
   try {
     const stats = getStats('demo')
     const trades = getTrades({ limit: 30, modo: 'demo' })
+    let senales = null, backtest = null
+    try { senales = getSenalesStats() } catch { /* sin señales todavía */ }
+    try { backtest = ultimoBacktest() } catch { /* sin backtest todavía */ }
     const data = {
       stats,
       trades,
+      senales,
+      backtest,
       pregunta: args.pregunta || ''
     }
     
@@ -270,7 +308,54 @@ ipcMain.handle('analyze-stats', async (event, args) => {
 
 ipcMain.handle('set-veto', async (event, activo) => {
   vetoActivo = Boolean(activo)
+  // El veto es "del día": se guarda con la fecha argentina y vence a medianoche
+  try { setConfig('veto', { activo: vetoActivo, dia: diaARG() }) } catch { /* sin DB: solo en memoria */ }
   return { ok: true }
+})
+
+ipcMain.handle('get-veto', async () => ({ activo: vetoActivo }))
+
+ipcMain.handle('get-mercado', async () => fetchMercado().catch(() => null))
+
+// ───── Señales registradas automáticamente ─────
+ipcMain.handle('get-senales', async (event, filtros) => {
+  try { return getSenales(filtros) } catch (err) { return { error: err.message } }
+})
+
+ipcMain.handle('get-senales-stats', async () => {
+  try { return getSenalesStats() } catch (err) { return { error: err.message } }
+})
+
+// ───── Backtest sobre el historial de Bybit ─────
+ipcMain.handle('get-ultimo-backtest', async () => {
+  try { return ultimoBacktest() } catch (err) { return { error: err.message } }
+})
+
+ipcMain.handle('run-backtest', async (event, opciones = {}) => {
+  if (backtestCorriendo) return { ok: false, error: 'Ya hay un backtest corriendo' }
+  backtestCorriendo = true
+  const dias = Math.min(Math.max(parseInt(opciones.dias, 10) || 90, 15), 365)
+  const modoStop = opciones.modoStop === 'vela' ? 'vela' : 'ema12'
+  const progreso = (p) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('backtest-progress', p)
+  }
+  try {
+    const dirCache = path.join(dataDir(), 'historico')
+    const v5 = await obtenerHistorial('5', dias + 2, { dirCache, onProgreso: progreso })
+    const v30 = await obtenerHistorial('30', dias + 6, { dirCache, onProgreso: progreso })
+    const r = await correrBacktest(v5, v30, { modoStop, onProgreso: progreso })
+    const dir = path.join(dataDir(), 'backtests')
+    fs.mkdirSync(dir, { recursive: true })
+    const archivo = `backtest-${new Date().toISOString().slice(0, 10)}-${dias}d-${modoStop}.json`
+    fs.writeFileSync(path.join(dir, archivo), JSON.stringify({ creado: new Date().toISOString(), dias, ...r }))
+    const { operaciones, ...sinOps } = r
+    return { ok: true, archivo, dias, ...sinOps }
+  } catch (err) {
+    console.error('[main] Error en backtest:', err.message)
+    return { ok: false, error: err.message }
+  } finally {
+    backtestCorriendo = false
+  }
 })
 
 ipcMain.handle('set-auto-analysis', async (event, enabled) => {
@@ -285,6 +370,10 @@ app.whenReady().then(async () => {
   try {
     initDB()
     console.log('[main] DB inicializada correctamente')
+    // Restaurar lo que antes se perdía al cerrar la app
+    setSRFilter(getConfig('sr_estado', 'gris'))
+    const veto = getConfig('veto', null)
+    vetoActivo = Boolean(veto?.activo && veto.dia === diaARG())
   } catch (err) {
     console.error('[main] Error al inicializar la DB:', err.message)
     console.error('[main] Stack:', err.stack)
@@ -310,6 +399,17 @@ app.whenReady().then(async () => {
     const klines5m = getKlines('5')
     const indicators = calculateIndicators(klines5m, getKlines('30'))
     const semaphore = evaluateSemaphore(indicators)
+
+    // Forward test: registrar la señal de esta vela y resolver las anteriores
+    try {
+      resolverPendientes(klines5m)
+      if (semaphore?.direccion && (semaphore.alerta === 'HOT' || semaphore.alerta === 'WARM')) {
+        const mercado = await fetchMercado().catch(() => null)
+        registrarSenal({ vela: candle, indicators, semaphore, mercado: mercado || {}, veto: vetoActivo, srEstado: getSRFilter() })
+      }
+    } catch (err) {
+      console.error('[main] Error registrando señales:', err.message)
+    }
     
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('market-update', {

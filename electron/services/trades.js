@@ -1,4 +1,6 @@
 const { getDB } = require('./db')
+const { contextoHorario, bloqueHorario } = require('./sesiones')
+const { wilson } = require('./estadistica')
 
 // Columnas que el renderer puede escribir. Todo lo demás se ignora:
 // evita SQL armado con nombres de columna arbitrarios que llegan por IPC.
@@ -10,6 +12,8 @@ const COLUMNAS_TRADE = new Set([
   'take_profit', 'ratio_rb', 'apalancamiento', 'monto_usdt', 'resultado', 'pnl_usdt',
   'pnl_percent', 'r_multiple', 'comision_usdt', 'precio_salida', 'fundamental_veto',
   'notas', 'motivo_cierre', 'duracion_minutos', 'fecha_hora_cierre', 'sigue_plan', 'captura_path',
+  'hora_arg', 'dia_semana', 'sesion', 'atr_pct', 'stop_pct', 'funding_rate', 'open_interest',
+  'mfe_r', 'mae_r',
 ])
 
 const RESULTADOS = new Set(['abierta', 'ganada', 'perdida', 'breakeven'])
@@ -58,6 +62,13 @@ function saveTrade(tradeData) {
   if (data.direccion === 'short' && stop <= entrada) {
     throw new Error('En un SHORT el stop tiene que estar por encima de la entrada')
   }
+
+  // Contexto horario calculado acá (no en el renderer) para que sea siempre hora ARG
+  const ctx = contextoHorario(data.fecha_hora)
+  data.hora_arg = ctx.hora_arg
+  data.dia_semana = ctx.dia_semana
+  data.sesion = ctx.sesion
+  data.stop_pct = Math.round((Math.abs(entrada - stop) / entrada) * 100000) / 1000
 
   // Mantener sincronizadas las columnas "viejas" del esquema original
   data.precio_stop = data.stop_loss
@@ -132,7 +143,7 @@ function calcularCierre(trade, precioSalida) {
  * Cerrar un trade: calcula R, PnL y duración en el main process.
  * pnlManual (opcional) pisa el PnL calculado, por ejemplo con el dato exacto de Bybit.
  */
-function closeTrade(id, { precio_salida, pnl_usdt: pnlManual, motivo_cierre, sigue_plan } = {}) {
+function closeTrade(id, { precio_salida, pnl_usdt: pnlManual, motivo_cierre, sigue_plan } = {}, velas5m = []) {
   const db = getDB()
   const trade = db.prepare('SELECT * FROM trades WHERE id = ?').get(id)
   if (!trade) throw new Error(`Trade ${id} no existe`)
@@ -163,6 +174,7 @@ function closeTrade(id, { precio_salida, pnl_usdt: pnlManual, motivo_cierre, sig
 
   const cierre = new Date()
   const duracion = (cierre - new Date(trade.fecha_hora)) / 60000
+  const excursion = calcularExcursion(trade, velas5m, cierre)
 
   return updateTrade(id, {
     precio_salida: salida,
@@ -175,7 +187,31 @@ function closeTrade(id, { precio_salida, pnl_usdt: pnlManual, motivo_cierre, sig
     sigue_plan: sigue_plan === undefined ? null : (sigue_plan ? 1 : 0),
     fecha_hora_cierre: cierre.toISOString(),
     duracion_minutos: Math.round(duracion * 10) / 10,
+    mfe_r: excursion.mfe_r,
+    mae_r: excursion.mae_r,
   })
+}
+
+/**
+ * Máxima excursión a favor (MFE) y en contra (MAE) en R, con las velas de 5m
+ * que hubo entre la entrada y la salida. Responde preguntas como "¿mis perdedoras
+ * llegaron a ir +1R a favor antes de darse vuelta?" (→ mover a breakeven).
+ */
+function calcularExcursion(trade, velas5m, cierre) {
+  const stop = trade.stop_loss ?? trade.precio_stop
+  const riesgo = Math.abs(trade.precio_entrada - stop)
+  if (!(riesgo > 0) || !velas5m?.length) return { mfe_r: null, mae_r: null }
+  const desde = new Date(trade.fecha_hora).getTime() / 1000 - 300 // incluye la vela de entrada
+  const hasta = cierre.getTime() / 1000
+  const velas = velas5m.filter((v) => v.time >= desde && v.time <= hasta)
+  if (!velas.length) return { mfe_r: null, mae_r: null }
+  const largo = trade.direccion !== 'short'
+  let mfe = 0, mae = 0
+  for (const v of velas) {
+    mfe = Math.max(mfe, (largo ? v.high - trade.precio_entrada : trade.precio_entrada - v.low) / riesgo)
+    mae = Math.max(mae, (largo ? trade.precio_entrada - v.low : v.high - trade.precio_entrada) / riesgo)
+  }
+  return { mfe_r: Math.round(mfe * 100) / 100, mae_r: Math.round(mae * 100) / 100 }
 }
 
 /**
@@ -296,17 +332,6 @@ function getStats(modo = 'demo') {
   }
 }
 
-// Intervalo de confianza de Wilson (95%) para el winrate: con pocos trades
-// el winrate "real" puede estar muy lejos del observado.
-function wilson(ganadas, n, z = 1.96) {
-  if (n === 0) return [0, 0]
-  const p = ganadas / n
-  const den = 1 + z * z / n
-  const centro = (p + z * z / (2 * n)) / den
-  const margen = (z * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))) / den
-  return [Math.max(0, centro - margen) * 100, Math.min(1, centro + margen) * 100]
-}
-
 function resumenGrupo(trades) {
   const n = trades.length
   const conR = trades.filter(t => t.r_multiple != null)
@@ -399,6 +424,17 @@ function getEdgeStats(modo = 'demo') {
     porVeto: agrupar(t => (t.fundamental_veto ? 'con_veto' : 'sin_veto')),
     porDireccion: agrupar(t => t.direccion),
     porScore: agrupar(t => (t.score_confluencia == null ? null : t.score_confluencia >= 75 ? 'HOT' : t.score_confluencia >= 50 ? 'WARM' : 'COLD')),
+    // Horarios: la hora se calcula desde fecha_hora para que también cuente los trades viejos
+    porSesion: agrupar(t => contextoHorario(t.fecha_hora).sesion),
+    porBloque: agrupar(t => bloqueHorario(contextoHorario(t.fecha_hora).hora_arg)),
+    porHora: agrupar(t => String(contextoHorario(t.fecha_hora).hora_arg).padStart(2, '0')),
+    porDia: agrupar(t => contextoHorario(t.fecha_hora).dia_semana),
+    // ¿Las perdedoras llegaron a ir a favor? Si sí, conviene mover el stop a breakeven antes
+    perdedorasQueFueronAFavor: (() => {
+      const conMfe = perdidas.filter(t => t.mfe_r != null)
+      if (!conMfe.length) return null
+      return { n: conMfe.length, llegaron1R: conMfe.filter(t => t.mfe_r >= 1).length }
+    })(),
     veredicto,
   }
 }

@@ -224,7 +224,7 @@ async function analyzeStats(statsData) {
   console.log('[Claude] Iniciando análisis de estadísticas...')
   
   try {
-    const { stats, trades, pregunta } = statsData
+    const { stats, trades, pregunta, senales, backtest } = statsData
 
     // System prompt para análisis de performance
     const systemPrompt = `Sos el asistente de análisis de performance de ScalpCraft. Revisás el historial de trades del trader y encontrás patrones, debilidades y oportunidades de mejora.
@@ -275,6 +275,34 @@ Drawdown máx: ${e.maxDrawdownUSDT ?? '—'} USDT | Peor racha: ${e.peorRachaPer
 Por plan: ${JSON.stringify(e.porPlan)}
 Por cierre confirmado: ${JSON.stringify(e.porCierreConfirmado)}
 Por score: ${JSON.stringify(e.porScore)}
+Por sesión: ${JSON.stringify(e.porSesion)}
+Por franja de 2 horas (ARG): ${JSON.stringify(e.porBloque)}
+Por día: ${JSON.stringify(e.porDia)}
+`
+    }
+
+    // Señales registradas automáticamente (incluye las que no operó): muestra más grande
+    if (senales?.general?.n) {
+      userMessage += `
+SEÑALES DEL SEMÁFORO RESUELTAS SOLAS (forward test, R neto, target 2:1):
+General: ${JSON.stringify(senales.general)}
+Por alerta: ${JSON.stringify(senales.porAlerta)}
+Por sesión: ${JSON.stringify(senales.porSesion)}
+Por franja (ARG): ${JSON.stringify(senales.porBloque)}
+Operadas vs no operadas: ${JSON.stringify(senales.operadas)}
+`
+    }
+
+    // Último backtest sobre historial (muestra grande pero simulada)
+    if (backtest?.resumen) {
+      const b = backtest.resumen
+      userMessage += `
+ÚLTIMO BACKTEST (${backtest.dias} días de historia, simulado, sin S/R):
+General: ${JSON.stringify(b.general)}
+Por alerta: ${JSON.stringify(b.porAlerta)}
+Por sesión: ${JSON.stringify(b.porSesion)}
+Por franja (ARG): ${JSON.stringify(b.porBloque)}
+Por ADX: ${JSON.stringify(b.porADX)}
 `
     }
 

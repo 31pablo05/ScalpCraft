@@ -1,4 +1,4 @@
-const { EMA, SMA, ADX, RSI } = require('technicalindicators');
+const { EMA, SMA, ADX, RSI, ATR } = require('technicalindicators');
 
 /**
  * Calcula todos los indicadores técnicos para un array de velas
@@ -83,6 +83,13 @@ function calculateIndicators(candles, candles30m = null) {
     });
     const rsi = rsiArray.length > 0 ? Math.round(rsiArray[rsiArray.length - 1] * 100) / 100 : null;
 
+    // ========== ATR 14 (volatilidad) ==========
+    // Sirve para comparar el stop con la volatilidad real: un stop más chico que
+    // ~1 ATR de 5m suele saltar por ruido. Se guarda en cada trade/señal.
+    const atrArray = ATR.calculate({ high: highs, low: lows, close: closes, period: 14 });
+    const atr = atrArray.length > 0 ? atrArray[atrArray.length - 1] : null;
+    const atrPct = atr != null ? Math.round((atr / lastCandle.close) * 10000) / 100 : null;
+
     // ========== Estado y antigüedad del cruce 12/21 ==========
     // Antes solo se detectaba el cruce en la vela exacta: el filtro quedaba verde
     // 5 minutos y después rojo aunque la tendencia siguiera. Ahora se sabe de qué lado
@@ -141,6 +148,8 @@ function calculateIndicators(candles, candles30m = null) {
       mdi: mdi,
       adx: adx,
       rsi: rsi,
+      atr,
+      atrPct,
       crossover: crossover,
       emaEstado,
       velasDesdeCruce,

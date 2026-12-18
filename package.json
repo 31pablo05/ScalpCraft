@@ -1,12 +1,14 @@
 {
   "name": "scalpcraft",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "main": "electron/main.js",
   "scripts": {
     "dev": "concurrently -k -n VITE,ELECTRON -c cyan,yellow \"vite\" \"wait-on http://localhost:5173 && electron .\"",
     "build": "vite build",
-    "rebuild-native": "electron-rebuild -f -w better-sqlite3"
+    "rebuild-native": "electron-rebuild -f -w better-sqlite3",
+    "test": "node --test \"tests/*.test.js\"",
+    "backtest": "node scripts/backtest.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.115.0",

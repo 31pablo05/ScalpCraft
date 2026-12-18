@@ -64,6 +64,44 @@ function fetchKlines(interval, limit = MAX_VELAS) {
   });
 }
 
+// ───── Contexto de mercado (funding y open interest) ─────
+// Datos "fundamentales" de derivados que Bybit da gratis. Se guardan con cada
+// trade y señal para medir, por ejemplo, si con funding muy alto los longs pierden más.
+let mercadoCache = { datos: null, ts: 0 };
+
+function fetchMercado() {
+  if (mercadoCache.datos && Date.now() - mercadoCache.ts < 60000) {
+    return Promise.resolve(mercadoCache.datos);
+  }
+  return new Promise((resolve) => {
+    const url = 'https://api.bybit.com/v5/market/tickers?category=linear&symbol=BTCUSDT';
+    const req = https.get(url, { timeout: 10000 }, (res) => {
+      let data = '';
+      res.on('data', (c) => { data += c; });
+      res.on('end', () => {
+        try {
+          const t = JSON.parse(data)?.result?.list?.[0];
+          if (!t) return resolve(mercadoCache.datos);
+          const datos = {
+            fundingRate: t.fundingRate !== undefined && t.fundingRate !== '' ? parseFloat(t.fundingRate) : null,
+            openInterest: t.openInterest ? parseFloat(t.openInterest) : null,
+            openInterestValue: t.openInterestValue ? parseFloat(t.openInterestValue) : null,
+            nextFundingTime: t.nextFundingTime ? parseInt(t.nextFundingTime) : null,
+            volumen24h: t.turnover24h ? parseFloat(t.turnover24h) : null,
+          };
+          mercadoCache = { datos, ts: Date.now() };
+          resolve(datos);
+        } catch {
+          resolve(mercadoCache.datos);
+        }
+      });
+    });
+    // Nunca rompe el flujo: si falla, se sigue sin contexto
+    req.on('timeout', () => req.destroy());
+    req.on('error', () => resolve(mercadoCache.datos));
+  });
+}
+
 /**
  * Agrega o reemplaza una vela (por timestamp) y recorta el buffer.
  * Evita velas duplicadas si Bybit reenvía la misma vela confirmada.
@@ -333,5 +371,6 @@ module.exports = {
   onNewCandle,
   onTick,
   stopBybit,
-  isConnected
+  isConnected,
+  fetchMercado
 };

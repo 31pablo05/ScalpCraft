@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import Probabilidades from './Probabilidades'
 
 export default function Stats({ visible }) {
   const [modo, setModo] = useState('demo')
@@ -31,39 +32,8 @@ export default function Stats({ visible }) {
     }
   }
 
-  // Analizar trades por horario
-  const analyzeByHour = () => {
-    if (!trades || trades.length < 10) return null
-
-    const hourStats = {}
-    
-    trades.forEach(trade => {
-      if (trade.resultado === 'abierta') return
-      
-      const hour = new Date(trade.fecha_hora).getHours()
-      if (!hourStats[hour]) {
-        hourStats[hour] = { total: 0, ganadas: 0 }
-      }
-      
-      hourStats[hour].total++
-      if (trade.resultado === 'ganada') {
-        hourStats[hour].ganadas++
-      }
-    })
-
-    // Calcular winrate por hora
-    const hourData = Object.keys(hourStats).map(hour => ({
-      hour: parseInt(hour),
-      winrate: (hourStats[hour].ganadas / hourStats[hour].total) * 100,
-      total: hourStats[hour].total
-    })).sort((a, b) => b.winrate - a.winrate)
-
-    return hourData
-  }
-
   if (!visible) return null
 
-  const hourData = analyzeByHour()
 
   return (
     <div className="h-full overflow-y-auto bg-slate-950 p-4">
@@ -401,56 +371,8 @@ export default function Stats({ visible }) {
           )}
         </div>
 
-        {/* Sección 4 - Análisis por horario */}
-        {hourData && hourData.length > 0 ? (
-          <div className="bg-slate-900 rounded-lg border border-slate-800 p-4">
-            <h3 className="text-xs uppercase tracking-wider text-slate-400 mb-3">
-              Rendimiento por Hora (UTC-3)
-            </h3>
-            
-            <div className="grid grid-cols-6 md:grid-cols-12 gap-2">
-              {hourData.map((data, index) => {
-                const isTopHour = index < 3
-                const isWorstHour = index >= hourData.length - 3
-                
-                return (
-                  <div
-                    key={data.hour}
-                    className={`p-2 rounded text-center ${
-                      isTopHour ? 'bg-emerald-500/20 border border-emerald-500/50' :
-                      isWorstHour ? 'bg-red-500/20 border border-red-500/50' :
-                      'bg-slate-800'
-                    }`}
-                  >
-                    <div className="text-xs text-slate-400 mb-1">
-                      {String(data.hour).padStart(2, '0')}h
-                    </div>
-                    <div className={`text-sm font-bold ${
-                      isTopHour ? 'text-emerald-400' :
-                      isWorstHour ? 'text-red-400' :
-                      'text-slate-300'
-                    }`}>
-                      {data.winrate.toFixed(0)}%
-                    </div>
-                    <div className="text-xs text-slate-600">
-                      {data.total}
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-            
-            <div className="mt-3 text-xs text-slate-500 text-center">
-              Basado en hora local ARG (UTC-3)
-            </div>
-          </div>
-        ) : !loading && trades.length >= 10 && (
-          <div className="bg-slate-900 rounded-lg border border-slate-800 p-4">
-            <div className="text-sm text-slate-500 text-center">
-              Aún no hay suficientes datos distribuidos por horario.
-            </div>
-          </div>
-        )}
+        {/* Sección 4 - Horarios y probabilidades (backtest + señales + diario) */}
+        <Probabilidades visible={visible} edge={stats?.edge} />
       </div>
     </div>
   )
@@ -461,6 +383,7 @@ const ETIQUETAS = {
   espero_cierre: 'Esperó el cierre', se_adelanto: 'Se adelantó',
   con_veto: 'Con veto', sin_veto: 'Sin veto',
   long: 'Long', short: 'Short', HOT: 'Score HOT', WARM: 'Score WARM', COLD: 'Score COLD',
+  asia: 'Asia', londres: 'Londres', londres_ny: 'Londres + NY', nueva_york: 'Nueva York', fuera: 'Fuera de sesión',
 }
 
 function Metrica({ titulo, valor, ayuda, color = 'text-slate-200' }) {
@@ -476,7 +399,7 @@ function Metrica({ titulo, valor, ayuda, color = 'text-slate-200' }) {
 function EdgePanel({ edge }) {
   const fmt = (n, d = 2, suf = '') => (n == null ? '—' : `${n > 0 && suf !== '%' ? '+' : ''}${n.toFixed(d)}${suf}`)
   const colorSigno = (n) => (n == null ? 'text-slate-400' : n > 0 ? 'text-emerald-400' : 'text-red-400')
-  const grupos = ['porPlan', 'porCierreConfirmado', 'porScore', 'porDireccion', 'porVeto']
+  const grupos = ['porPlan', 'porCierreConfirmado', 'porScore', 'porDireccion', 'porVeto', 'porSesion']
   const progreso = Math.min(edge.n / 30, 1) * 100
 
   return (
