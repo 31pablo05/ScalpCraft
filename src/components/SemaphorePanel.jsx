@@ -60,8 +60,7 @@ export default function SemaphorePanel({ semaphore, onSRFilterChange }) {
     )
   }
 
-  const { filtros, score, alerta } = semaphore
-  const pesos = semaphore.pesos || {}
+  const { filtros, score, alerta, direccion } = semaphore
 
   return (
     <div className="bg-slate-900 rounded-lg border border-slate-800 p-3">
@@ -69,6 +68,9 @@ export default function SemaphorePanel({ semaphore, onSRFilterChange }) {
       <div className="flex items-center justify-between mb-3 pb-2 border-b border-slate-800">
         <h3 className="text-xs uppercase tracking-wider text-slate-400">
           Semáforo de Confluencia
+          <span className={`ml-2 font-bold ${direccion === 'long' ? 'text-emerald-400' : direccion === 'short' ? 'text-red-400' : 'text-slate-500'}`}>
+            {direccion ? `· ${direccion.toUpperCase()}` : '· SIN SESGO'}
+          </span>
         </h3>
         <span className={getAlertChipClasses(alerta)}>
           {getAlertText(alerta)}
@@ -106,7 +108,7 @@ export default function SemaphorePanel({ semaphore, onSRFilterChange }) {
               estado={filtros.sesgo.estado}
               label={filtros.sesgo.label}
               valor={filtros.sesgo.valor}
-              peso={pesos.sesgo ?? 1}
+              peso={1.0}
             />
             <div className="border-b border-slate-800/50"></div>
           </>
@@ -120,7 +122,7 @@ export default function SemaphorePanel({ semaphore, onSRFilterChange }) {
               estado={filtros.cruce.estado}
               label={filtros.cruce.label}
               valor={filtros.cruce.valor}
-              peso={pesos.cruce ?? 1.5}
+              peso={1.5}
             />
             <div className="border-b border-slate-800/50"></div>
           </>
@@ -134,7 +136,7 @@ export default function SemaphorePanel({ semaphore, onSRFilterChange }) {
               estado={filtros.dmi.estado}
               label={filtros.dmi.label}
               valor={filtros.dmi.valor}
-              peso={pesos.dmi ?? 1.5}
+              peso={1.5}
             />
             <div className="border-b border-slate-800/50"></div>
           </>
@@ -148,7 +150,7 @@ export default function SemaphorePanel({ semaphore, onSRFilterChange }) {
               estado={filtros.rsi.estado}
               label={filtros.rsi.label}
               valor={filtros.rsi.valor}
-              peso={pesos.rsi ?? 1}
+              peso={1.0}
             />
             <div className="border-b border-slate-800/50"></div>
           </>
@@ -162,7 +164,7 @@ export default function SemaphorePanel({ semaphore, onSRFilterChange }) {
               estado={filtros.cierre.estado}
               label={filtros.cierre.label}
               valor={filtros.cierre.valor}
-              peso={pesos.cierre ?? 2}
+              peso={2.0}
               destacado={true}
             />
             <div className="border-b border-slate-800/50"></div>
@@ -177,7 +179,7 @@ export default function SemaphorePanel({ semaphore, onSRFilterChange }) {
               estado={filtros.estructura.estado}
               label={filtros.estructura.label}
               valor={filtros.estructura.valor}
-              peso={pesos.estructura ?? 1.5}
+              peso={1.5}
             />
             
             {/* Controles manuales para S/R */}

@@ -317,6 +317,13 @@ scalpcraft/
 - Botón "Analizar" + modo automático.
 - Claude lee datos + captura y da su lectura según el cerebro.
 
+**Fase 4.5 — Recolección de datos y probabilidades** *(dic 2026)*
+- Backtest de la Estrategia 1 sobre meses de historia de Bybit (`npm run backtest` o Stats → Backtest):
+  winrate y expectativa neta por franja horaria ARG, sesión (Asia / Londres / Londres+NY / NY), día, ADX y volatilidad.
+- Registro automático de cada señal HOT/WARM (tabla `senales`), resuelta sola con las velas siguientes (forward test).
+- Cada trade guarda hora ARG, sesión, ATR, distancia del stop, funding, open interest y MFE/MAE.
+- S/R manual y veto del día persisten al reiniciar.
+
 **Fase 5 — Pulido del cerebro (continuo)**
 - Incorporar Fibonacci / Estrategia 2.
 - Ajustar pesos de confluencia con la data real de la demo.
@@ -325,7 +332,8 @@ scalpcraft/
 ---
 
 ## 7. Decisiones pendientes / a validar en demo
-- [ ] Ratio 2:1 vs 3:1 — cuál rinde mejor en 5m.
+- [ ] Ratio 2:1 vs 3:1 — cuál rinde mejor en 5m (se puede medir con el backtest).
+- [ ] Qué franjas horarias operar y cuáles bloquear (backtest + señales en vivo, con 30+ casos por franja).
 - [ ] Timeframe de sesgo: 30m vs 1h.
 - [ ] Bybit vs BingX para operar (recomendación inicial: **Bybit**, mejor API/testnet/liquidez).
 - [ ] EMA 12/21: confirmar exponenciales (reaccionan más rápido); EMA 200 dejar como SMA.

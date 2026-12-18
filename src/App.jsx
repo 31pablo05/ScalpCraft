@@ -27,6 +27,10 @@ export default function App() {
     // Cargar indicadores y semáforo iniciales
     const loadInitialData = async () => {
       try {
+        // El veto del día sobrevive a un reinicio de la app
+        const veto = await window.electronAPI.getVeto?.()
+        if (veto?.activo) setVetoActivo(true)
+
         const indicatorsData = await window.electronAPI.getIndicators()
         setIndicators(indicatorsData)
         
@@ -39,12 +43,20 @@ export default function App() {
 
     loadInitialData()
 
-    const offSemaphore = window.electronAPI.onSemaphoreUpdate?.((event, data) => {
-      if (data) setSemaphore(data)
+    // Estado de conexión: antes solo se actualizaba al cerrar una vela (cada 5 min),
+    // así que al abrir la app decía "Sin conexión" aunque estuviera todo bien.
+    let ultimoTick = 0
+    const offTick = window.electronAPI.onPriceTick(() => {
+      ultimoTick = Date.now()
+      setConnected(true)
     })
+    window.electronAPI.getMarketStatus().then(s => setConnected(Boolean(s?.connected))).catch(() => {})
+    const vigilancia = window.setInterval(() => {
+      if (ultimoTick && Date.now() - ultimoTick > 15000) setConnected(false)
+    }, 5000)
 
     // Escuchar actualizaciones en vivo
-    window.electronAPI.onMarketUpdate((event, data) => {
+    const offMarket = window.electronAPI.onMarketUpdate((event, data) => {
       if (data) {
         setIndicators(data.indicators)
         setConnected(data.connected)
@@ -55,7 +67,7 @@ export default function App() {
     })
 
     // Escuchar análisis automático
-    window.electronAPI.onAutoAnalysis((event, resultado) => {
+    const offAuto = window.electronAPI.onAutoAnalysis((event, resultado) => {
       if (resultado && resultado.ok) {
         setAnalisis({ ...resultado, esAuto: true })
       }
@@ -69,9 +81,10 @@ export default function App() {
 
     // Cleanup
     return () => {
-      offSemaphore?.()
-      window.electronAPI.removeMarketUpdateListener()
-      window.electronAPI.removeAutoAnalysisListener()
+      offMarket()
+      offAuto()
+      offTick()
+      window.clearInterval(vigilancia)
       window.removeEventListener('resize', handleResize)
     }
   }, [])
@@ -113,6 +126,7 @@ export default function App() {
   // Handler para veto
   const handleVetoToggle = (nuevoEstado, razon = '') => {
     setVetoActivo(nuevoEstado)
+    window.electronAPI.setVeto?.(nuevoEstado)
     if (nuevoEstado) {
       setVetoRazon(razon)
     }
@@ -151,7 +165,7 @@ export default function App() {
 
   // Beep cuando el score llega a HOT
   useEffect(() => {
-    if (semaphore?.alerta === 'HOT' && previousAlertaRef.current !== 'HOT') {
+    if (semaphore?.alerta === 'HOT' && previousAlertaRef.current !== 'HOT' && !vetoActivo) {
       // Reproducir beep
       try {
         const ctx = new AudioContext()
@@ -351,6 +365,7 @@ export default function App() {
           <TradeForm
             indicators={indicators}
             semaphore={semaphore}
+            vetoActivo={vetoActivo}
             onTradeSaved={handleTradeSaved}
           />
 
@@ -521,10 +536,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Stats (oculto) para mantener datos cargados */}
-      <div className="hidden">
-        <Stats visible={vista === 'stats'} />
-      </div>
     </div>
   )
 }

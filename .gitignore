@@ -3,3 +3,10 @@ dist/
 out/
 .env
 data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.db-journal
+
+# Historial descargado de Bybit y resultados de backtests (se regeneran)
+data/historico/
+data/backtests/
