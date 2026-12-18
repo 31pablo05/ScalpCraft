@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, Notification } = require('electron')
+const { app, BrowserWindow, ipcMain, Notification, session, shell } = require('electron')
 const path = require('path')
 require('dotenv').config()
 
@@ -101,6 +101,35 @@ process.on('unhandledRejection', (reason, promise) => {
   console.error('[main] Promesa rechazada no manejada:', reason)
 })
 
+// ───── Seguridad de la ventana ─────
+// Content-Security-Policy: la interfaz solo puede cargar código propio. Los datos de
+// Bybit y Claude se piden desde el proceso main, nunca desde la ventana.
+// En desarrollo hace falta permitir el servidor de Vite (y su script inline de recarga).
+function aplicarCSP() {
+  const politica = isDev
+    ? [
+        "default-src 'self'",
+        "script-src 'self' 'unsafe-inline'",
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data: blob:",
+        "font-src 'self' data:",
+        "connect-src 'self' ws://localhost:5173 http://localhost:5173",
+      ]
+    : [
+        "default-src 'self'",
+        "script-src 'self'",
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data: blob:",
+        "font-src 'self' data:",
+        "connect-src 'self'",
+      ]
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    callback({
+      responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': [politica.join('; ')] },
+    })
+  })
+}
+
 function createWindow() {
   console.log('[main] Creando ventana...')
   mainWindow = new BrowserWindow({
@@ -115,6 +144,19 @@ function createWindow() {
     },
     title: 'ScalpCraft',
     backgroundColor: '#0f172a',
+  })
+
+  // La ventana nunca navega fuera de la app: los links se abren en el navegador
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    const propia = isDev ? url.startsWith('http://localhost:5173') : url.startsWith('file://')
+    if (!propia) {
+      event.preventDefault()
+      if (url.startsWith('https://')) shell.openExternal(url)
+    }
+  })
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('https://')) shell.openExternal(url)
+    return { action: 'deny' }
   })
 
   mainWindow.on('closed', () => {
@@ -534,6 +576,7 @@ app.whenReady().then(async () => {
     }
   })
 
+  aplicarCSP()
   createWindow()
   console.log('[main] createWindow() ejecutado')
 
